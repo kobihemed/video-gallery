@@ -4,40 +4,46 @@ const API_BASE = "https://video-gallery-api.kobihemed.workers.dev";
 const TRIGGER_HASH = "0c81d72d645b6f16b0c724269b7a3ae14105fb382826351a037e50a5037e3155";
 // ==========================================
 
-const DEFAULT_SETTINGS = {
-  pageTitle: "Video Gallery",
-  theme: "streamable", // "streamable" (light) | "streamableDark"
-  columns: 3,
-  accentColor: "#0f90fa",
-  driveRootFolderId: ""
-};
-
 const UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024;
+const VIDEOS_PER_PAGE = 12;
 
 let adminToken = sessionStorage.getItem("vg_admin_token") || null;
 let currentVideos = [];
-let sections = [{ id: "default", title: "General" }];
-let gridSettings = { ...DEFAULT_SETTINGS };
+let labels = []; // Streamable Labels (stored in grid_settings.sections, excluding "default")
+let settings = {
+  pageTitle: "Video Gallery",
+  darkMode: true,
+  driveRootFolderId: "",
+  defaultPrivacy: { visibility: "public", allowDownload: true, allowShare: true },
+  playerAppearance: { playerColor: "#0f90fa", watermarkEnabled: false, watermarkText: "", removeBranding: true }
+};
+
 let driveInfo = null;
-let analyticsCache = { totalPlays: 0, playCounts: {} };
+let collectionsList = [];
 
-// Active Workspace State
-let activeWorkspaceView = "library"; // "library" | "drive" | "analytics" | "settings"
-let activeListFilter = "all"; // "all" | section.id
-let isListView = false;
-let currentActiveVideoIndex = -1;
-let currentWatchVideo = null;
+// Navigation & View State
+let activeView = "library"; // "library" | "drive" | "collections" | "settings"
+let activeFilter = "all"; // "all" | "unlabeled" | label.id
+let currentPage = 1;
+let selectedVideoIds = new Set();
 
-// Google Drive Browser State
+// Drive Browser State
 let driveVideos = [];
 let driveFolders = [];
 let driveNextPageToken = null;
 let driveBrowserLoaded = false;
 
-// Custom Thumbnail Modal State
+// Active Modal Targets
+let modalPlayerVideo = null;
+let embedTargetVideo = null;
+let downloadTargetVideo = null;
+let labelsTargetVideoIds = [];
 let thumbTargetVideo = null;
 let pendingThumbDataUrl = null;
-let pendingThumbUrl = null;
+let privacyTargetVideo = null;
+let replaceTargetVideo = null;
+let watchCurrentVideo = null;
+let watchUnlockToken = null;
 
 // ================= UTILITIES =================
 
@@ -48,32 +54,32 @@ async function sha256(text) {
 }
 
 function escapeHtml(str) {
-  const div = document.createElement("div");
-  div.textContent = str || "";
-  return div.innerHTML;
+  const d = document.createElement("div");
+  d.textContent = str || "";
+  return d.innerHTML;
 }
 
-function showToast(message, type = "info", durationMs = 3000) {
+function showToast(message, type = "info", durationMs = 2800) {
   const container = document.getElementById("toast-container");
   if (!container) return null;
-  const toast = document.createElement("div");
-  toast.className = `toast ${type}`;
-  toast.textContent = message;
-  container.appendChild(toast);
+  const t = document.createElement("div");
+  t.className = `toast ${type}`;
+  t.textContent = message;
+  container.appendChild(t);
   if (durationMs > 0) {
     setTimeout(() => {
-      toast.style.opacity = "0";
-      toast.style.transition = "opacity 0.2s ease";
-      setTimeout(() => toast.remove(), 220);
+      t.style.opacity = "0";
+      t.style.transition = "opacity 0.2s";
+      setTimeout(() => t.remove(), 220);
     }, durationMs);
   }
-  return toast;
+  return t;
 }
 
-async function copyToClipboard(text, successMsg = "Copied!") {
+async function copyToClipboard(text, msg = "Copied to clipboard!") {
   try {
     await navigator.clipboard.writeText(text);
-    showToast(successMsg, "success");
+    showToast(msg, "success");
   } catch {
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -83,7 +89,7 @@ async function copyToClipboard(text, successMsg = "Copied!") {
     ta.select();
     document.execCommand("copy");
     ta.remove();
-    showToast(successMsg, "success");
+    showToast(msg, "success");
   }
 }
 
@@ -91,40 +97,33 @@ function formatBytes(bytes) {
   const n = Number(bytes);
   if (!Number.isFinite(n) || n <= 0) return "";
   const units = ["B", "KB", "MB", "GB", "TB"];
-  let idx = 0;
-  let val = n;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(val >= 10 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)}${units[i]}`;
 }
 
 function formatDurationSeconds(sec) {
   const total = Math.floor(Number(sec) || 0);
-  if (total <= 0) return "";
+  if (total <= 0) return "0:00";
   const hrs = Math.floor(total / 3600);
   const mins = Math.floor((total % 3600) / 60);
   const secs = total % 60;
-  const mm = String(mins).padStart(2, "0");
   const ss = String(secs).padStart(2, "0");
-  return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+  return hrs > 0 ? `${hrs}:${String(mins).padStart(2, "0")}:${ss}` : `${mins}:${ss}`;
 }
 
 function extractYouTubeId(url) {
-  if (!url) return null;
-  const m = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|v\/|shorts\/))([a-zA-Z0-9_-]{11})/);
+  const m = (url || "").match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|v\/|shorts\/))([a-zA-Z0-9_-]{11})/);
   return m ? m[1] : null;
 }
 
 function extractStreamableId(url) {
-  if (!url) return null;
-  const m = url.match(/streamable\.com\/(?:e\/)?([a-zA-Z0-9]+)/);
+  const m = (url || "").match(/streamable\.com\/(?:e\/)?([a-zA-Z0-9]+)/);
   return m ? m[1] : null;
 }
 
 function extractDriveFileId(url) {
-  if (!url) return null;
   const patterns = [
     /drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{10,})/,
     /drive\.google\.com\/open\?id=([a-zA-Z0-9_-]{10,})/,
@@ -132,7 +131,7 @@ function extractDriveFileId(url) {
     /^gdrive:([a-zA-Z0-9_-]{10,})$/
   ];
   for (const re of patterns) {
-    const m = url.match(re);
+    const m = (url || "").match(re);
     if (m && m[1]) return m[1];
   }
   return null;
@@ -146,20 +145,14 @@ function getVideoSource(video) {
   return "direct";
 }
 
-function getSourceLabel(source) {
-  if (source === "gdrive") return "Google Drive";
-  if (source === "youtube") return "YouTube";
-  if (source === "streamable") return "Streamable";
-  return "MP4";
-}
-
-function getVideoSectionIds(video) {
-  if (Array.isArray(video.sectionIds) && video.sectionIds.length > 0) return video.sectionIds;
-  return [video.sectionId || "default"];
+function getVideoLabels(video) {
+  if (Array.isArray(video.sectionIds)) return video.sectionIds.filter((id) => id && id !== "default");
+  if (video.sectionId && video.sectionId !== "default") return [video.sectionId];
+  return [];
 }
 
 function getShortCode(video) {
-  return video.shortCode || (video.id ? video.id.slice(0, 8) : "");
+  return video.shortCode || (video.id ? video.id.slice(0, 6) : "");
 }
 
 function getBaseSiteUrl() {
@@ -170,69 +163,71 @@ function getSoloWatchUrl(video) {
   return `${getBaseSiteUrl()}?v=${encodeURIComponent(getShortCode(video))}`;
 }
 
-function getEmbedPageUrl(video) {
-  return `${getBaseSiteUrl()}?embed=${encodeURIComponent(getShortCode(video))}`;
-}
-
-function getEmbedSnippet(video) {
-  const src = getEmbedPageUrl(video);
-  const title = (video.title || "Video").replace(/"/g, "&quot;");
-  return `<div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:10px;"><iframe src="${src}" title="${title}" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></div>`;
+function getCollectionUrl(code) {
+  return `${getBaseSiteUrl()}?c=${encodeURIComponent(code)}`;
 }
 
 function getVideoThumbnail(video) {
   if (video.hasCustomThumb) {
-    const vq = video.thumbVersion ? `?t=${video.thumbVersion}` : "";
-    return `${API_BASE}/thumb/${encodeURIComponent(video.id)}${vq}`;
+    const t = video.thumbVersion ? `?t=${video.thumbVersion}` : "";
+    return `${API_BASE}/thumb/${encodeURIComponent(video.id)}${t}`;
   }
   if (video.thumbnail) return video.thumbnail;
   const ytId = extractYouTubeId(video.url);
   if (ytId) return `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`;
-  if (getVideoSource(video) === "gdrive") {
-    return `${API_BASE}/thumb/${encodeURIComponent(video.id)}`;
-  }
+  if (getVideoSource(video) === "gdrive") return `${API_BASE}/thumb/${encodeURIComponent(video.id)}`;
   return "";
 }
 
-function getPlaybackSource(video) {
+function getPlaybackSource(video, unlockToken = null) {
   const source = getVideoSource(video);
   let rawUrl = video.url || "";
-
   if (rawUrl.includes("github.com/") && rawUrl.includes("/blob/")) {
     rawUrl = rawUrl.replace("github.com", "raw.githubusercontent.com").replace("/blob/", "/");
   }
 
   const ytId = extractYouTubeId(rawUrl);
-  if (ytId) {
-    return { type: "iframe", url: `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`, downloadable: false };
-  }
+  if (ytId) return { type: "iframe", url: `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`, downloadable: false };
 
-  const streamableId = extractStreamableId(rawUrl);
-  if (streamableId) {
-    return { type: "iframe", url: `https://streamable.com/e/${streamableId}?autoplay=1`, downloadable: false };
-  }
+  const stId = extractStreamableId(rawUrl);
+  if (stId) return { type: "iframe", url: `https://streamable.com/e/${stId}?autoplay=1`, downloadable: false };
 
+  const tokenParam = unlockToken ? `token=${encodeURIComponent(unlockToken)}` : "";
   if (source === "gdrive" || !rawUrl.startsWith("http")) {
-    const streamUrl = `${API_BASE}/stream/${encodeURIComponent(video.id)}`;
-    return { type: "video", url: streamUrl, downloadUrl: `${streamUrl}?download=1`, downloadable: true };
+    const base = `${API_BASE}/stream/${encodeURIComponent(video.id)}`;
+    return {
+      type: "video",
+      url: tokenParam ? `${base}?${tokenParam}` : base,
+      downloadUrl: tokenParam ? `${base}?download=1&${tokenParam}` : `${base}?download=1`,
+      downloadable: true
+    };
   }
 
-  return { type: "video", url: rawUrl, downloadUrl: `${API_BASE}/stream/${encodeURIComponent(video.id)}?download=1`, downloadable: true };
+  const dlBase = `${API_BASE}/stream/${encodeURIComponent(video.id)}?download=1`;
+  return {
+    type: "video",
+    url: rawUrl,
+    downloadUrl: tokenParam ? `${dlBase}&${tokenParam}` : dlBase,
+    downloadable: true
+  };
 }
 
 function safeFileBase(title) {
   return (title || "video").replace(/[\\/:*?"<>|]+/g, "").trim().replace(/\s+/g, "_") || "video";
 }
 
-// ================= VIDEO & AUDIO-ONLY (MP3) DOWNLOADERS =================
+function authHeaders(extra = {}) {
+  const h = { ...extra };
+  if (adminToken) h.Authorization = `Bearer ${adminToken}`;
+  return h;
+}
 
-function triggerVideoDownload(video) {
-  const pb = getPlaybackSource(video);
-  if (!pb.downloadable) {
-    showToast("Direct download is only available for Google Drive & MP4 videos", "error");
-    return;
-  }
-  showToast(`Starting MP4 download: ${video.title}`, "info");
+// ================= VIDEO MP4 & AUDIO-ONLY (MP3) DOWNLOAD =================
+
+function triggerVideoDownload(video, unlockToken = null) {
+  const pb = getPlaybackSource(video, unlockToken);
+  if (!pb.downloadable) return showToast("Direct download is only available for Google Drive & MP4 videos", "error");
+  showToast(`Downloading MP4: ${video.title || "video"}`, "info");
   const a = document.createElement("a");
   a.href = pb.downloadUrl || pb.url;
   a.download = `${safeFileBase(video.title)}.mp4`;
@@ -241,36 +236,32 @@ function triggerVideoDownload(video) {
   a.remove();
 }
 
-async function triggerAudioOnlyDownload(video) {
-  const pb = getPlaybackSource(video);
-  if (!pb.downloadable) {
-    showToast("Audio extraction is only available for Google Drive & MP4 videos", "error");
-    return;
-  }
+async function triggerAudioOnlyDownload(video, unlockToken = null) {
+  const pb = getPlaybackSource(video, unlockToken);
+  if (!pb.downloadable) return showToast("Audio extraction is only available for Google Drive & MP4 videos", "error");
 
-  const progressToast = showToast(`Downloading video to extract audio...`, "info", 0);
+  const toast = showToast("Fetching video to extract MP3 audio...", "info", 0);
   try {
     const res = await fetch(pb.url);
     if (!res.ok) throw new Error(`Stream fetch failed (${res.status})`);
     const arrayBuffer = await res.arrayBuffer();
 
-    if (progressToast) progressToast.textContent = "Decoding audio track...";
+    if (toast) toast.textContent = "Decoding audio track...";
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const audioCtx = new AudioCtx();
-    const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-    await audioCtx.close().catch(() => {});
+    const ctx = new AudioCtx();
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+    await ctx.close().catch(() => {});
 
     let blob;
     let ext;
     if (window.lamejs && window.lamejs.Mp3Encoder) {
-      if (progressToast) progressToast.textContent = "Encoding MP3 audio...";
-      blob = await encodeAudioBufferToMp3Async(audioBuffer, (pct) => {
-        if (progressToast) progressToast.textContent = `Encoding MP3 audio... ${pct}%`;
+      if (toast) toast.textContent = "Encoding MP3 (192kbps)...";
+      blob = await encodeMp3Async(audioBuffer, (pct) => {
+        if (toast) toast.textContent = `Encoding MP3... ${pct}%`;
       });
       ext = "mp3";
     } else {
-      if (progressToast) progressToast.textContent = "Building WAV audio...";
-      blob = encodeAudioBufferToWav(audioBuffer);
+      blob = encodeWav(audioBuffer);
       ext = "wav";
     }
 
@@ -282,136 +273,150 @@ async function triggerAudioOnlyDownload(video) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
-
-    if (progressToast) progressToast.remove();
-    showToast(`Audio (${ext.toUpperCase()}) downloaded!`, "success");
+    if (toast) toast.remove();
+    showToast(`Downloaded audio (${ext.toUpperCase()})!`, "success");
   } catch (err) {
-    if (progressToast) progressToast.remove();
-    showToast(`Could not extract audio: ${err.message}`, "error", 4500);
+    if (toast) toast.remove();
+    showToast(`Audio extraction failed: ${err.message}`, "error", 4500);
   }
 }
 
-function floatToInt16(float32) {
-  const out = new Int16Array(float32.length);
-  for (let i = 0; i < float32.length; i++) {
-    const s = Math.max(-1, Math.min(1, float32[i]));
+function floatToInt16(f32) {
+  const out = new Int16Array(f32.length);
+  for (let i = 0; i < f32.length; i++) {
+    const s = Math.max(-1, Math.min(1, f32[i]));
     out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return out;
 }
 
-async function encodeAudioBufferToMp3Async(audioBuffer, onProgress) {
-  const channels = Math.min(2, audioBuffer.numberOfChannels);
-  const sampleRate = audioBuffer.sampleRate;
-  const encoder = new window.lamejs.Mp3Encoder(channels, sampleRate, 192);
+async function encodeMp3Async(audioBuffer, onProgress) {
+  const ch = Math.min(2, audioBuffer.numberOfChannels);
+  const encoder = new window.lamejs.Mp3Encoder(ch, audioBuffer.sampleRate, 192);
   const left = floatToInt16(audioBuffer.getChannelData(0));
-  const right = channels > 1 ? floatToInt16(audioBuffer.getChannelData(1)) : left;
-
-  const blockSize = 1152;
+  const right = ch > 1 ? floatToInt16(audioBuffer.getChannelData(1)) : left;
   const chunks = [];
-  const total = left.length;
   let lastYield = performance.now();
 
-  for (let i = 0; i < total; i += blockSize) {
-    const l = left.subarray(i, i + blockSize);
-    const r = right.subarray(i, i + blockSize);
-    const buf = channels === 1 ? encoder.encodeBuffer(l) : encoder.encodeBuffer(l, r);
-    if (buf.length > 0) chunks.push(buf);
-
+  for (let i = 0; i < left.length; i += 1152) {
+    const l = left.subarray(i, i + 1152);
+    const r = right.subarray(i, i + 1152);
+    const b = ch === 1 ? encoder.encodeBuffer(l) : encoder.encodeBuffer(l, r);
+    if (b.length > 0) chunks.push(b);
     if (performance.now() - lastYield > 40) {
-      if (onProgress) onProgress(Math.min(99, Math.round((i / total) * 100)));
-      await new Promise((res) => setTimeout(res, 0));
+      if (onProgress) onProgress(Math.min(99, Math.round((i / left.length) * 100)));
+      await new Promise((r2) => setTimeout(r2, 0));
       lastYield = performance.now();
     }
   }
-
-  const end = encoder.flush();
-  if (end.length > 0) chunks.push(end);
+  const flush = encoder.flush();
+  if (flush.length > 0) chunks.push(flush);
   return new Blob(chunks, { type: "audio/mpeg" });
 }
 
-function encodeAudioBufferToWav(audioBuffer) {
-  const numCh = Math.min(2, audioBuffer.numberOfChannels);
-  const sampleRate = audioBuffer.sampleRate;
+function encodeWav(audioBuffer) {
+  const ch = Math.min(2, audioBuffer.numberOfChannels);
+  const sr = audioBuffer.sampleRate;
   const len = audioBuffer.length;
-  const byteLength = 44 + len * numCh * 2;
-  const buffer = new ArrayBuffer(byteLength);
-  const view = new DataView(buffer);
-  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
-
-  writeStr(0, "RIFF");
-  view.setUint32(4, byteLength - 8, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, numCh, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * numCh * 2, true);
-  view.setUint16(32, numCh * 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, len * numCh * 2, true);
-
-  const chData = [];
-  for (let c = 0; c < numCh; c++) chData.push(audioBuffer.getChannelData(c));
-  let offset = 44;
+  const buf = new ArrayBuffer(44 + len * ch * 2);
+  const view = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); view.setUint32(4, buf.byteLength - 8, true); w(8, "WAVE"); w(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, ch, true);
+  view.setUint32(24, sr, true); view.setUint32(28, sr * ch * 2, true);
+  view.setUint16(32, ch * 2, true); view.setUint16(34, 16, true); w(36, "data");
+  view.setUint32(40, len * ch * 2, true);
+  const data = [];
+  for (let c = 0; c < ch; c++) data.push(audioBuffer.getChannelData(c));
+  let off = 44;
   for (let i = 0; i < len; i++) {
-    for (let c = 0; c < numCh; c++) {
-      const s = Math.max(-1, Math.min(1, chData[c][i]));
-      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-      offset += 2;
+    for (let c = 0; c < ch; c++) {
+      const s = Math.max(-1, Math.min(1, data[c][i]));
+      view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      off += 2;
     }
   }
-  return new Blob([buffer], { type: "audio/wav" });
+  return new Blob([buf], { type: "audio/wav" });
 }
 
 // ================= THEME & SETTINGS =================
 
-function applyThemeAndBranding() {
-  const root = document.documentElement;
-  const isDark = gridSettings.theme === "streamableDark";
+function applySettings() {
+  const isDark = settings.darkMode !== false;
   document.body.classList.toggle("theme-dark", isDark);
+  document.documentElement.style.setProperty("--player-accent", settings.playerAppearance?.playerColor || "#0f90fa");
 
-  root.style.setProperty("--accent", gridSettings.accentColor || DEFAULT_SETTINGS.accentColor);
-  root.style.setProperty("--grid-columns", Math.max(2, Math.min(5, Number(gridSettings.columns) || 3)));
+  const dm1 = document.getElementById("dark-mode-checkbox");
+  const dm2 = document.getElementById("profile-dark-mode-toggle");
+  if (dm1) dm1.checked = isDark;
+  if (dm2) dm2.checked = isDark;
 
-  const title = gridSettings.pageTitle || "Video Gallery";
+  const title = settings.pageTitle || "Video Gallery";
   const heading = document.getElementById("page-title-heading");
   if (heading) heading.textContent = title;
-  if (!currentWatchVideo) document.title = title;
-}
+  if (!watchCurrentVideo) document.title = title;
 
-function syncSettingsInputs() {
-  const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined) el.value = val; };
-  setVal("setting-page-title", gridSettings.pageTitle || "Video Gallery");
-  setVal("setting-columns", gridSettings.columns || 3);
-  setVal("setting-accent-color", gridSettings.accentColor || "#0f90fa");
-  setVal("drive-root-folder-input", gridSettings.driveRootFolderId || "");
+  // Populate settings inputs
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = v; };
+  setVal("setting-page-title", title);
+  setVal("setting-player-color", settings.playerAppearance?.playerColor || "#0f90fa");
+  setVal("setting-watermark-text", settings.playerAppearance?.watermarkText || "");
+  setVal("drive-root-folder-input", settings.driveRootFolderId || "");
+
+  const wmChk = document.getElementById("setting-watermark-enabled");
+  if (wmChk) wmChk.checked = Boolean(settings.playerAppearance?.watermarkEnabled);
+  const rbChk = document.getElementById("setting-remove-branding");
+  if (rbChk) rbChk.checked = settings.playerAppearance?.removeBranding !== false;
+
+  const defVis = settings.defaultPrivacy?.visibility || "public";
+  document.querySelectorAll('input[name="def-visibility"]').forEach((r) => { r.checked = r.value === defVis; });
+  const defDl = document.getElementById("def-allow-download");
+  if (defDl) defDl.checked = settings.defaultPrivacy?.allowDownload !== false;
+  const defSh = document.getElementById("def-allow-share");
+  if (defSh) defSh.checked = settings.defaultPrivacy?.allowShare !== false;
 }
 
 async function saveRemoteSettings() {
-  gridSettings.sections = sections;
   if (!adminToken) return false;
-  try {
-    const res = await fetch(`${API_BASE}/save-grid-settings`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify(gridSettings)
-    });
-    if (res.status === 401) { handleExpiredSession(); return false; }
-    return res.ok;
-  } catch {
-    return false;
-  }
+  const payload = { ...settings, sections: labels };
+  const res = await fetch(`${API_BASE}/save-grid-settings`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload)
+  });
+  if (res.status === 401) { handleExpiredSession(); return false; }
+  return res.ok;
 }
 
 // ================= INITIALIZATION & ROUTING =================
 
-async function loadGallery() {
+async function initApp() {
+  const params = new URLSearchParams(window.location.search);
+  const embedCode = params.get("embed");
+  const watchCode = params.get("v");
+  const colCode = params.get("c");
+
+  if (embedCode) {
+    await openEmbedMode(embedCode, params);
+    return;
+  }
+  if (watchCode) {
+    await openSoloWatchMode(watchCode);
+    return;
+  }
+  if (colCode) {
+    await openPublicCollectionMode(colCode);
+    return;
+  }
+
+  await loadDashboardData();
+  if (window.location.hash === "#admin" && !adminToken) openModal("admin-modal");
+}
+
+async function loadDashboardData() {
   try {
     const [vidRes, setRes] = await Promise.all([
-      fetch(`${API_BASE}/videos`),
+      fetch(`${API_BASE}/videos`, { headers: authHeaders() }),
       fetch(`${API_BASE}/grid-settings`).catch(() => null)
     ]);
 
@@ -419,175 +424,183 @@ async function loadGallery() {
 
     if (setRes && setRes.ok) {
       const saved = await setRes.json();
-      if (Array.isArray(saved.sections) && saved.sections.length > 0) {
-        sections = saved.sections;
-      }
-      gridSettings = {
-        ...DEFAULT_SETTINGS,
-        pageTitle: saved.pageTitle || DEFAULT_SETTINGS.pageTitle,
-        theme: saved.theme === "streamableDark" ? "streamableDark" : "streamable",
-        columns: saved.columns && saved.columns <= 5 ? saved.columns : 3,
-        accentColor: saved.theme ? (saved.accentColor || DEFAULT_SETTINGS.accentColor) : DEFAULT_SETTINGS.accentColor,
-        driveRootFolderId: saved.driveRootFolderId || ""
+      labels = Array.isArray(saved.sections)
+        ? saved.sections.filter((s) => s && s.id && s.id !== "default")
+        : [];
+      settings = {
+        pageTitle: saved.pageTitle || "Video Gallery",
+        darkMode: saved.darkMode !== undefined ? Boolean(saved.darkMode) : true,
+        driveRootFolderId: saved.driveRootFolderId || "",
+        defaultPrivacy: { visibility: "public", allowDownload: true, allowShare: true, ...(saved.defaultPrivacy || {}) },
+        playerAppearance: { playerColor: "#0f90fa", watermarkEnabled: false, watermarkText: "", removeBranding: true, ...(saved.playerAppearance || {}) }
       };
     }
 
-    applyThemeAndBranding();
-    syncSettingsInputs();
-
-    const params = new URLSearchParams(window.location.search);
-    const embedCode = params.get("embed");
-    const watchCode = params.get("v");
-
-    if (embedCode) {
-      await openEmbedView(embedCode);
-      return;
-    }
-
-    if (watchCode) {
-      await openSoloWatchView(watchCode);
-      return;
-    }
-
-    showPortalView();
-    updateAdminUI();
-    renderSidebarLists();
-    populateUploadSectionSelect();
-    renderGallery();
+    applySettings();
+    updateAdminVisibility();
+    renderSidebarLabels();
+    renderLibrary();
 
     if (adminToken) refreshDriveStatus();
-    if (window.location.hash === "#admin" && !adminToken) openLoginModal();
   } catch (err) {
-    console.error("Failed to load portal:", err);
-    const container = document.getElementById("gallery-container");
-    if (container) {
-      container.innerHTML = `<div class="empty-state"><h3>Could not load videos</h3><p>Check your internet connection and reload.</p></div>`;
-    }
+    console.error("Failed to load dashboard:", err);
+    document.getElementById("gallery-container").innerHTML = `<div class="empty-state"><h3>Could not load videos</h3><p class="muted-label">Check your connection and reload.</p></div>`;
   }
 }
 
-function findVideoByKey(key) {
-  if (!key) return null;
-  return currentVideos.find((v) => v.id === key || v.shortCode === key || (v.id && v.id.startsWith(key))) || null;
-}
+// ================= CLEAN EMBED (?embed=CODE) & SOLO WATCH (?v=CODE) =================
 
-function showPortalView() {
-  currentWatchVideo = null;
-  document.getElementById("embed-view").classList.add("hidden");
-  document.getElementById("watch-view").classList.add("hidden");
-  document.getElementById("portal-view").classList.remove("hidden");
-  document.title = gridSettings.pageTitle || "Video Gallery";
-}
-
-// ================= CLEAN EMBED & SOLO WATCH PAGES =================
-
-async function openEmbedView(code) {
+async function openEmbedMode(code, params) {
   document.getElementById("portal-view").classList.add("hidden");
-  document.getElementById("watch-view").classList.add("hidden");
   document.getElementById("embed-view").classList.remove("hidden");
 
-  let video = findVideoByKey(code);
-  if (!video) {
-    try {
-      const r = await fetch(`${API_BASE}/video/${encodeURIComponent(code)}`);
-      if (r.ok) video = await r.json();
-    } catch {}
-  }
+  try {
+    const res = await fetch(`${API_BASE}/video/${encodeURIComponent(code)}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error();
+    const video = await res.json();
+    if (video.passwordRequired) {
+      document.getElementById("embed-error").textContent = "This video is password protected.";
+      document.getElementById("embed-error").classList.remove("hidden");
+      return;
+    }
 
-  const videoEl = document.getElementById("embed-video");
-  const iframeEl = document.getElementById("embed-iframe");
-  if (!video) {
+    const app = video.playerAppearance || {};
+    if (app.watermarkEnabled && app.watermarkText) {
+      const wm = document.getElementById("embed-watermark");
+      wm.textContent = app.watermarkText;
+      wm.classList.remove("hidden");
+    }
+
+    const pb = getPlaybackSource(video);
+    const vEl = document.getElementById("embed-video");
+    const iEl = document.getElementById("embed-iframe");
+
+    if (pb.type === "iframe") {
+      iEl.src = pb.url;
+      iEl.classList.remove("hidden");
+    } else {
+      vEl.src = pb.url;
+      vEl.loop = params.get("loop") === "1";
+      vEl.muted = params.get("muted") === "1" || params.get("autoplay") === "1";
+      vEl.controls = params.get("controls") !== "0";
+      vEl.classList.remove("hidden");
+      vEl.load();
+      if (params.get("autoplay") === "1") vEl.play().catch(() => {});
+    }
+    incrementPlay(video.id);
+  } catch {
     document.getElementById("embed-error").classList.remove("hidden");
-    return;
   }
-
-  document.title = video.title || "Video";
-  const pb = getPlaybackSource(video);
-  if (pb.type === "iframe") {
-    iframeEl.src = pb.url;
-    iframeEl.classList.remove("hidden");
-  } else {
-    videoEl.src = pb.url;
-    videoEl.classList.remove("hidden");
-    videoEl.load();
-  }
-  incrementVideoPlay(video.id);
 }
 
-// ULTRA-CLEAN SOLO WATCH PAGE (?v=CODE) — shows ONLY the shared video, nothing else
-async function openSoloWatchView(code) {
+async function openSoloWatchMode(code) {
   document.getElementById("portal-view").classList.add("hidden");
-  document.getElementById("embed-view").classList.add("hidden");
   document.getElementById("watch-view").classList.remove("hidden");
 
-  let video = findVideoByKey(code);
-  if (!video) {
-    try {
-      const r = await fetch(`${API_BASE}/video/${encodeURIComponent(code)}`);
-      if (r.ok) video = await r.json();
-    } catch {}
-  }
+  try {
+    const res = await fetch(`${API_BASE}/video/${encodeURIComponent(code)}`, { headers: authHeaders() });
+    if (!res.ok) {
+      document.getElementById("watch-player-section").classList.remove("hidden");
+      document.getElementById("watch-not-found").classList.remove("hidden");
+      return;
+    }
+    const video = await res.json();
 
-  if (!video) {
-    document.getElementById("watch-title").textContent = "Video unavailable";
+    if (video.playerAppearance?.playerColor) {
+      document.documentElement.style.setProperty("--player-accent", video.playerAppearance.playerColor);
+    }
+
+    if (video.passwordRequired) {
+      document.getElementById("gate-video-title").textContent = video.title || "Password Protected Video";
+      document.getElementById("watch-password-gate").classList.remove("hidden");
+      document.getElementById("watch-unlock-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const pw = document.getElementById("watch-unlock-password").value;
+        const errEl = document.getElementById("watch-unlock-error");
+        errEl.textContent = "";
+        const ur = await fetch(`${API_BASE}/video/${encodeURIComponent(code)}/unlock`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: pw })
+        });
+        const ud = await ur.json();
+        if (!ur.ok) {
+          errEl.textContent = ud.error || "Incorrect password";
+          return;
+        }
+        watchUnlockToken = ud.unlockToken;
+        document.getElementById("watch-password-gate").classList.add("hidden");
+        renderSoloWatchVideo(ud);
+      };
+      return;
+    }
+
+    renderSoloWatchVideo(video);
+  } catch {
+    document.getElementById("watch-player-section").classList.remove("hidden");
     document.getElementById("watch-not-found").classList.remove("hidden");
-    return;
   }
+}
 
-  currentWatchVideo = video;
+function renderSoloWatchVideo(video) {
+  watchCurrentVideo = video;
   document.title = video.title || "Watch Video";
+  document.getElementById("watch-player-section").classList.remove("hidden");
   document.getElementById("watch-title").textContent = video.title || "Untitled Video";
+  document.getElementById("watch-views-text").textContent = `${video.plays || 0} views`;
 
-  const metaParts = [];
-  if (video.plays !== undefined) metaParts.push(`${video.plays} views`);
-  if (video.duration) metaParts.push(video.duration);
-  if (video.size) metaParts.push(formatBytes(video.size));
-  document.getElementById("watch-meta-text").textContent = metaParts.join(" · ");
-
-  const descEl = document.getElementById("watch-description");
-  if (video.description) {
-    descEl.textContent = video.description;
-    descEl.classList.remove("hidden");
-  } else {
-    descEl.classList.add("hidden");
+  const app = video.playerAppearance || {};
+  if (app.playerColor) {
+    document.documentElement.style.setProperty("--player-accent", app.playerColor);
+  }
+  const wm = document.getElementById("watch-watermark");
+  if (app.watermarkEnabled && app.watermarkText) {
+    wm.textContent = app.watermarkText;
+    wm.classList.remove("hidden");
   }
 
-  const videoEl = document.getElementById("watch-player");
-  const iframeEl = document.getElementById("watch-iframe");
+  const allowDl = video.privacy?.allowDownload !== false;
+  const allowShare = video.privacy?.allowShare !== false;
+  const pb = getPlaybackSource(video, watchUnlockToken);
+
+  const vEl = document.getElementById("watch-player");
+  const iEl = document.getElementById("watch-iframe");
   const html5Ctrls = document.getElementById("watch-html5-controls");
-  const dlVideoBtn = document.getElementById("watch-download-video-btn");
-  const dlAudioBtn = document.getElementById("watch-download-audio-btn");
+  const dlV = document.getElementById("watch-download-video-btn");
+  const dlA = document.getElementById("watch-download-audio-btn");
+  const cpBtn = document.getElementById("watch-copy-link-btn");
 
-  const pb = getPlaybackSource(video);
+  cpBtn.classList.toggle("hidden", !allowShare);
+
   if (pb.type === "iframe") {
-    videoEl.classList.add("hidden");
+    vEl.classList.add("hidden");
     html5Ctrls.classList.add("hidden");
-    dlVideoBtn.classList.add("hidden");
-    dlAudioBtn.classList.add("hidden");
-    iframeEl.src = pb.url;
-    iframeEl.classList.remove("hidden");
+    dlV.classList.add("hidden");
+    dlA.classList.add("hidden");
+    iEl.src = pb.url;
+    iEl.classList.remove("hidden");
   } else {
-    iframeEl.classList.add("hidden");
-    videoEl.src = pb.url;
-    videoEl.classList.remove("hidden");
+    iEl.classList.add("hidden");
+    vEl.src = pb.url;
+    vEl.classList.remove("hidden");
     html5Ctrls.classList.remove("hidden");
-    dlVideoBtn.classList.toggle("hidden", !pb.downloadable);
-    dlAudioBtn.classList.toggle("hidden", !pb.downloadable);
-    videoEl.load();
-    videoEl.play().catch(() => {});
+    dlV.classList.toggle("hidden", !(pb.downloadable && allowDl));
+    dlA.classList.toggle("hidden", !(pb.downloadable && allowDl));
+    vEl.load();
+    vEl.play().catch(() => {});
   }
 
-  incrementVideoPlay(video.id);
+  incrementPlay(video.id);
 }
 
 document.getElementById("watch-copy-link-btn")?.addEventListener("click", () => {
-  if (currentWatchVideo) copyToClipboard(getSoloWatchUrl(currentWatchVideo), "Video link copied!");
+  if (watchCurrentVideo) copyToClipboard(getSoloWatchUrl(watchCurrentVideo), "Video link copied!");
 });
 document.getElementById("watch-download-video-btn")?.addEventListener("click", () => {
-  if (currentWatchVideo) triggerVideoDownload(currentWatchVideo);
+  if (watchCurrentVideo) triggerVideoDownload(watchCurrentVideo, watchUnlockToken);
 });
 document.getElementById("watch-download-audio-btn")?.addEventListener("click", () => {
-  if (currentWatchVideo) triggerAudioOnlyDownload(currentWatchVideo);
+  if (watchCurrentVideo) triggerAudioOnlyDownload(watchCurrentVideo, watchUnlockToken);
 });
 document.getElementById("watch-speed-select")?.addEventListener("change", (e) => {
   const v = document.getElementById("watch-player");
@@ -602,463 +615,752 @@ document.getElementById("watch-loop-btn")?.addEventListener("click", (e) => {
 document.getElementById("watch-pip-btn")?.addEventListener("click", async () => {
   const v = document.getElementById("watch-player");
   if (v && document.pictureInPictureEnabled) {
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else await v.requestPictureInPicture();
-    } catch {}
+    try { if (document.pictureInPictureElement) await document.exitPictureInPicture(); else await v.requestPictureInPicture(); } catch {}
   }
 });
 
-// ================= SIDEBAR & WORKSPACE NAVIGATION =================
+// ================= PUBLIC COLLECTION VIEW (?c=CODE) =================
 
-function updateAdminUI() {
-  const isAdmin = Boolean(adminToken);
-  document.getElementById("sidebar-upload-btn")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("sidebar-new-list-btn")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("sidebar-admin-group")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("sidebar-studio-group")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("sidebar-footer")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("inline-upload-banner")?.classList.toggle("hidden", !isAdmin);
+async function openPublicCollectionMode(code) {
+  document.getElementById("portal-view").classList.add("hidden");
+  document.getElementById("collection-view").classList.remove("hidden");
+
+  try {
+    const res = await fetch(`${API_BASE}/collection/${encodeURIComponent(code)}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error("Collection not found");
+    const col = await res.json();
+    document.title = col.title || "Collection";
+    document.getElementById("col-public-title").textContent = col.title || "Untitled collection";
+    document.getElementById("col-public-copy-btn").onclick = () => copyToClipboard(getCollectionUrl(code), "Collection link copied!");
+
+    const listEl = document.getElementById("col-public-videos");
+    listEl.innerHTML = "";
+    (col.videos || []).forEach((v) => {
+      const pb = getPlaybackSource(v);
+      const wrap = document.createElement("div");
+      wrap.className = "col-video-item";
+      wrap.innerHTML = `
+        ${pb.type === "iframe"
+          ? `<iframe src="${pb.url.replace("autoplay=1", "autoplay=0")}" frameborder="0" allowfullscreen></iframe>`
+          : `<video controls playsinline crossorigin="anonymous" src="${pb.url}"></video>`}
+        <div class="col-video-caption">
+          <strong>${escapeHtml(v.title || "Untitled")}</strong>
+          <div style="display:flex;gap:8px;">
+            ${pb.downloadable ? `<button class="st-btn st-btn-secondary st-btn-sm col-dl-v">MP4</button><button class="st-btn st-btn-secondary st-btn-sm col-dl-a">MP3</button>` : ""}
+            <a class="st-btn st-btn-secondary st-btn-sm" href="${getSoloWatchUrl(v)}" target="_blank">Solo Link ↗</a>
+          </div>
+        </div>`;
+      wrap.querySelector(".col-dl-v")?.addEventListener("click", () => triggerVideoDownload(v));
+      wrap.querySelector(".col-dl-a")?.addEventListener("click", () => triggerAudioOnlyDownload(v));
+      listEl.appendChild(wrap);
+    });
+  } catch {
+    document.getElementById("col-public-videos").innerHTML = `<div class="empty-state"><h3>Collection not found</h3></div>`;
+  }
 }
 
-function setWorkspaceView(view, listId = null) {
-  activeWorkspaceView = view;
-  if (listId !== null) activeListFilter = listId;
+// ================= SIDEBAR, NAVBAR & VIEW SWITCHING =================
 
-  document.getElementById("panel-library")?.classList.toggle("hidden", view !== "library");
-  document.getElementById("panel-drive")?.classList.toggle("hidden", view !== "drive");
-  document.getElementById("panel-analytics")?.classList.toggle("hidden", view !== "analytics");
-  document.getElementById("panel-settings")?.classList.toggle("hidden", view !== "settings");
-  document.getElementById("library-toolbar-controls")?.classList.toggle("hidden", view !== "library");
+function updateAdminVisibility() {
+  const isAdmin = Boolean(adminToken);
+  document.getElementById("account-menu-wrap")?.classList.toggle("hidden", !isAdmin);
+  document.getElementById("create-label-btn")?.classList.toggle("hidden", !isAdmin);
+  document.getElementById("sidebar-drive-section")?.classList.toggle("hidden", !isAdmin);
+  document.getElementById("upload-banner")?.classList.toggle("hidden", !isAdmin);
+}
 
-  // Update sidebar active states
-  document.querySelectorAll(".sidebar .nav-item").forEach((el) => el.classList.remove("active"));
-  if (view === "library") {
-    if (activeListFilter === "all") {
-      document.getElementById("nav-all-videos")?.classList.add("active");
-      document.getElementById("workspace-title").textContent = "All Videos";
-    } else {
-      const sec = sections.find((s) => s.id === activeListFilter);
-      document.querySelector(`.nav-item[data-list="${activeListFilter}"]`)?.classList.add("active");
-      document.getElementById("workspace-title").textContent = sec ? sec.title : "Videos";
-    }
-    renderGallery();
-  } else if (view === "drive") {
-    document.getElementById("nav-drive-browser")?.classList.add("active");
-    document.getElementById("workspace-title").textContent = "My Google Drive";
-    document.getElementById("workspace-count-badge").textContent = `${driveVideos.length} loaded`;
-    if (!driveBrowserLoaded) loadDriveBrowser(true);
-  } else if (view === "analytics") {
-    document.getElementById("nav-analytics")?.classList.add("active");
-    document.getElementById("workspace-title").textContent = "Analytics";
-    document.getElementById("workspace-count-badge").textContent = `${currentVideos.length} videos`;
-    loadAnalytics();
-  } else if (view === "settings") {
-    document.getElementById("nav-settings")?.classList.add("active");
-    document.getElementById("workspace-title").textContent = "Settings";
-    document.getElementById("workspace-count-badge").textContent = "Studio";
+function switchView(viewName, filterKey = null) {
+  activeView = viewName;
+  if (filterKey !== null) {
+    activeFilter = filterKey;
+    currentPage = 1;
   }
 
-  closeMobileSidebar();
+  document.getElementById("view-library").classList.toggle("hidden", viewName !== "library");
+  document.getElementById("view-drive").classList.toggle("hidden", viewName !== "drive");
+  document.getElementById("view-collections").classList.toggle("hidden", viewName !== "collections");
+  document.getElementById("view-settings").classList.toggle("hidden", viewName !== "settings");
+
+  document.querySelectorAll(".sidebar .sidebar-item").forEach((el) => el.classList.remove("active"));
+  document.querySelectorAll(".sidebar-label-row").forEach((el) => el.classList.remove("active"));
+
+  if (viewName === "library") {
+    if (activeFilter === "all") document.getElementById("nav-all-videos")?.classList.add("active");
+    else if (activeFilter === "unlabeled") document.getElementById("nav-unlabeled")?.classList.add("active");
+    else {
+      const btn = document.querySelector(`.sidebar-item[data-label-id="${activeFilter}"]`);
+      btn?.classList.add("active");
+      btn?.closest(".sidebar-label-row")?.classList.add("active");
+    }
+    renderLibrary();
+  } else if (viewName === "drive") {
+    document.getElementById("nav-drive-browser")?.classList.add("active");
+    if (!driveBrowserLoaded) loadDriveBrowser(true);
+  } else if (viewName === "collections") {
+    document.getElementById("nav-collections")?.classList.add("active");
+    loadCollectionsView();
+  }
+
+  closeAllPopovers();
 }
 
-function renderSidebarLists() {
-  const container = document.getElementById("sidebar-lists-container");
-  const allCount = document.getElementById("nav-count-all");
+function renderSidebarLabels() {
+  const allCount = document.getElementById("count-all-videos");
+  const unlCount = document.getElementById("count-unlabeled");
   if (allCount) allCount.textContent = currentVideos.length;
-  if (!container) return;
+  if (unlCount) unlCount.textContent = currentVideos.filter((v) => getVideoLabels(v).length === 0).length;
 
-  container.innerHTML = "";
+  const list = document.getElementById("sidebar-labels-list");
+  if (!list) return;
+  list.innerHTML = "";
   const isAdmin = Boolean(adminToken);
 
-  sections.forEach((sec, idx) => {
-    const count = currentVideos.filter((v) => getVideoSectionIds(v).includes(sec.id)).length;
+  labels.forEach((lbl) => {
+    const cnt = currentVideos.filter((v) => getVideoLabels(v).includes(lbl.id)).length;
+    const isAct = activeView === "library" && activeFilter === lbl.id;
+
     const row = document.createElement("div");
-    row.className = "nav-list-row";
+    row.className = `sidebar-label-row ${isAct ? "active" : ""}`;
 
     const btn = document.createElement("button");
-    btn.className = `nav-item ${activeWorkspaceView === "library" && activeListFilter === sec.id ? "active" : ""}`;
-    btn.dataset.list = sec.id;
+    btn.className = `sidebar-item ${isAct ? "active" : ""}`;
+    btn.dataset.labelId = lbl.id;
     btn.innerHTML = `
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-      <span class="nav-label">${escapeHtml(sec.title)}</span>
-      <span class="nav-count">${count}</span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor"/></svg>
+      <span class="sidebar-item-label">${escapeHtml(lbl.title)}</span>
+      <span class="sidebar-count">${cnt}</span>
     `;
-    btn.addEventListener("click", () => setWorkspaceView("library", sec.id));
+    btn.addEventListener("click", () => switchView("library", lbl.id));
     row.appendChild(btn);
 
     if (isAdmin) {
-      const actions = document.createElement("div");
-      actions.className = "nav-list-actions";
-      actions.innerHTML = `
-        <button class="mini-icon-btn rename-list" title="Rename List">✎</button>
-        ${sec.id !== "default" ? `<button class="mini-icon-btn danger delete-list" title="Delete List">×</button>` : ""}
-      `;
-      actions.querySelector(".rename-list").addEventListener("click", async (e) => {
+      const moreBtn = document.createElement("button");
+      moreBtn.className = "label-more-btn";
+      moreBtn.title = "Label options";
+      moreBtn.textContent = "⋯";
+      moreBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        const next = prompt("Rename list:", sec.title);
-        if (!next || !next.trim()) return;
-        sec.title = next.trim();
-        await saveRemoteSettings();
-        renderSidebarLists();
-        populateUploadSectionSelect();
-        renderGallery();
-        if (activeWorkspaceView === "drive") renderDriveBrowserGrid();
-        showToast("List renamed", "success");
+        const choice = prompt(`Label "${lbl.title}" — type a new name to rename, or type DELETE to remove this label:`, lbl.title);
+        if (!choice) return;
+        if (choice.trim().toUpperCase() === "DELETE") {
+          labels = labels.filter((l) => l.id !== lbl.id);
+          if (activeFilter === lbl.id) activeFilter = "all";
+          saveRemoteSettings().then(() => { renderSidebarLabels(); renderLibrary(); showToast("Label deleted", "info"); });
+        } else if (choice.trim() !== lbl.title) {
+          lbl.title = choice.trim();
+          saveRemoteSettings().then(() => { renderSidebarLabels(); renderLibrary(); showToast("Label renamed", "success"); });
+        }
       });
-      actions.querySelector(".delete-list")?.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        if (!confirm(`Delete list "${sec.title}"? Videos themselves won't be deleted.`)) return;
-        sections.splice(idx, 1);
-        if (activeListFilter === sec.id) activeListFilter = "all";
-        await saveRemoteSettings();
-        renderSidebarLists();
-        populateUploadSectionSelect();
-        renderGallery();
-        if (activeWorkspaceView === "drive") renderDriveBrowserGrid();
-        showToast("List deleted", "info");
-      });
-      row.appendChild(actions);
+      row.appendChild(moreBtn);
     }
 
-    container.appendChild(row);
+    list.appendChild(row);
   });
 }
 
-document.getElementById("nav-all-videos")?.addEventListener("click", () => setWorkspaceView("library", "all"));
-document.getElementById("nav-drive-browser")?.addEventListener("click", () => setWorkspaceView("drive"));
-document.getElementById("nav-analytics")?.addEventListener("click", () => setWorkspaceView("analytics"));
-document.getElementById("nav-settings")?.addEventListener("click", () => setWorkspaceView("settings"));
-document.getElementById("nav-add-url")?.addEventListener("click", () => openVideoEditModal(null));
+// Sidebar & Topbar Events
+document.getElementById("sidebar-toggle-btn")?.addEventListener("click", () => {
+  document.getElementById("app-sidebar")?.classList.toggle("collapsed");
+});
+document.getElementById("nav-all-videos")?.addEventListener("click", () => switchView("library", "all"));
+document.getElementById("nav-unlabeled")?.addEventListener("click", () => switchView("library", "unlabeled"));
+document.getElementById("nav-drive-browser")?.addEventListener("click", () => switchView("drive"));
+document.getElementById("nav-collections")?.addEventListener("click", () => switchView("collections"));
+document.getElementById("menu-open-collections")?.addEventListener("click", () => switchView("collections"));
+document.getElementById("menu-open-drive")?.addEventListener("click", () => switchView("drive"));
+document.getElementById("back-from-collections-btn")?.addEventListener("click", () => switchView("library", activeFilter));
+document.getElementById("settings-back-btn")?.addEventListener("click", () => switchView("library", activeFilter));
 
-document.getElementById("sidebar-new-list-btn")?.addEventListener("click", async () => {
-  const name = prompt("New list / category name:");
-  if (!name || !name.trim()) return;
-  const newSec = { id: `sec-${Date.now()}`, title: name.trim() };
-  sections.push(newSec);
-  await saveRemoteSettings();
-  renderSidebarLists();
-  populateUploadSectionSelect();
-  if (activeWorkspaceView === "drive") renderDriveBrowserGrid();
-  showToast(`List "${newSec.title}" created!`, "success");
+// My Account Dropdown
+document.getElementById("account-menu-btn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  document.getElementById("account-dropdown")?.classList.toggle("hidden");
 });
 
-document.getElementById("sidebar-upload-btn")?.addEventListener("click", () => {
-  setWorkspaceView("library", activeListFilter);
-  document.getElementById("upload-file-input")?.click();
+document.querySelectorAll("[data-settings-view]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    switchView("settings");
+    switchSettingsTab(btn.dataset.settingsView);
+  });
 });
 
-document.getElementById("sidebar-logout-btn")?.addEventListener("click", () => {
+document.querySelectorAll(".settings-nav-btn[data-settings-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => switchSettingsTab(btn.dataset.settingsTab));
+});
+
+function switchSettingsTab(tab) {
+  document.querySelectorAll(".settings-nav-btn[data-settings-tab]").forEach((b) => b.classList.toggle("active", b.dataset.settingsTab === tab));
+  document.querySelectorAll(".settings-pane").forEach((p) => p.classList.toggle("active", p.id === `settings-pane-${tab}`));
+  if (tab === "usage") refreshDriveStatus();
+}
+
+function toggleDarkMode(enabled) {
+  settings.darkMode = Boolean(enabled);
+  applySettings();
+  saveRemoteSettings();
+}
+document.getElementById("dark-mode-checkbox")?.addEventListener("change", (e) => toggleDarkMode(e.target.checked));
+document.getElementById("profile-dark-mode-toggle")?.addEventListener("change", (e) => toggleDarkMode(e.target.checked));
+
+document.getElementById("menu-logout-btn")?.addEventListener("click", () => {
   adminToken = null;
   sessionStorage.removeItem("vg_admin_token");
-  updateAdminUI();
-  setWorkspaceView("library", "all");
-  renderSidebarLists();
-  renderGallery();
-  showToast("Signed out", "info");
+  selectedVideoIds.clear();
+  updateAdminVisibility();
+  switchView("library", "all");
+  loadDashboardData();
+  showToast("Logged out", "info");
 });
 
-// Mobile Sidebar
-function closeMobileSidebar() {
-  document.getElementById("app-sidebar")?.classList.remove("open");
-  document.getElementById("sidebar-backdrop")?.classList.add("hidden");
-}
-document.getElementById("mobile-menu-btn")?.addEventListener("click", () => {
-  document.getElementById("app-sidebar")?.classList.toggle("open");
-  document.getElementById("sidebar-backdrop")?.classList.toggle("hidden");
-});
-document.getElementById("sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
+// ================= VIDEO LIBRARY GRID & EXACT STREAMABLE CARD =================
 
-// ================= STREAMABLE VIDEO CARDS & LIBRARY =================
+function getFilteredLibraryVideos() {
+  const q = (document.getElementById("gallery-search")?.value || "").toLowerCase().trim();
+  const sortMode = document.getElementById("gallery-sort-select")?.value || "newest";
 
-function closeAllDropdowns() {
-  document.querySelectorAll(".dropdown-menu").forEach((m) => m.classList.add("hidden"));
-}
-document.addEventListener("click", closeAllDropdowns);
-
-function renderGallery() {
-  const container = document.getElementById("gallery-container");
-  if (!container) return;
-
-  const query = (document.getElementById("gallery-search")?.value || "").toLowerCase().trim();
-  const sortMode = document.getElementById("gallery-sort-select")?.value || "default";
-  document.getElementById("clear-search-btn")?.classList.toggle("hidden", !query);
-
-  let filtered = currentVideos.filter((v) => {
-    const inList = activeListFilter === "all" || getVideoSectionIds(v).includes(activeListFilter);
-    if (!inList) return false;
-    if (!query) return true;
-    return (v.title || "").toLowerCase().includes(query) || (v.description || "").toLowerCase().includes(query);
+  let list = currentVideos.filter((v) => {
+    const vLabels = getVideoLabels(v);
+    if (activeFilter === "unlabeled" && vLabels.length > 0) return false;
+    if (activeFilter !== "all" && activeFilter !== "unlabeled" && !vLabels.includes(activeFilter)) return false;
+    if (q && !(v.title || "").toLowerCase().includes(q)) return false;
+    return true;
   });
 
-  if (sortMode === "title-asc") filtered = [...filtered].sort((a, b) => (a.title || "").localeCompare(b.title || ""));
-  else if (sortMode === "plays") filtered = [...filtered].sort((a, b) => (b.plays || 0) - (a.plays || 0));
-  else if (sortMode === "newest") filtered = [...filtered].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+  if (sortMode === "plays") list = [...list].sort((a, b) => (b.plays || 0) - (a.plays || 0));
+  else if (sortMode === "title-asc") list = [...list].sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+  else if (sortMode === "newest") list = [...list].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+  return list;
+}
 
-  document.getElementById("workspace-count-badge").textContent = `${filtered.length}`;
+function renderLibrary() {
+  const filtered = getFilteredLibraryVideos();
+  const headingEl = document.getElementById("category-heading");
+  if (activeFilter === "all") headingEl.textContent = `All videos (${filtered.length})`;
+  else if (activeFilter === "unlabeled") headingEl.textContent = `Unlabeled videos (${filtered.length})`;
+  else {
+    const lbl = labels.find((l) => l.id === activeFilter);
+    headingEl.textContent = `${lbl ? lbl.title : "Label"} (${filtered.length})`;
+  }
+
+  updateBulkBar();
+
+  const container = document.getElementById("gallery-container");
+  const pagBar = document.getElementById("pagination-bar");
   container.innerHTML = "";
 
   if (filtered.length === 0) {
+    pagBar.classList.add("hidden");
     container.innerHTML = `
       <div class="empty-state">
-        <h3>${currentVideos.length === 0 ? "No videos in this list yet" : "No videos match your filter"}</h3>
-        <p>${adminToken ? "Upload MP4 files above or pick videos from My Google Drive in the sidebar." : "Try a different search term or list."}</p>
+        <h3>No videos here yet</h3>
+        <p class="muted-label">${adminToken ? 'Click "Upload video", paste a URL above, or open "My Google Drive" in the sidebar to add videos.' : "No matching videos found."}</p>
       </div>`;
     return;
   }
 
+  const totalPages = Math.max(1, Math.ceil(filtered.length / VIDEOS_PER_PAGE));
+  if (currentPage > totalPages) currentPage = totalPages;
+  const start = (currentPage - 1) * VIDEOS_PER_PAGE;
+  const pageItems = filtered.slice(start, start + VIDEOS_PER_PAGE);
+
   const grid = document.createElement("div");
-  grid.className = `video-grid ${isListView ? "list-view" : ""}`;
-  filtered.forEach((v) => grid.appendChild(createStreamableCard(v)));
+  grid.className = "video-grid";
+  pageItems.forEach((v) => grid.appendChild(createStreamableVideoCard(v)));
   container.appendChild(grid);
+
+  // Pagination (Streamable style: Previous | 1 2 3 ... | Next)
+  if (totalPages > 1) {
+    pagBar.innerHTML = "";
+    const prev = document.createElement("button");
+    prev.className = "page-btn";
+    prev.textContent = "Previous";
+    prev.disabled = currentPage <= 1;
+    prev.onclick = () => { currentPage--; renderLibrary(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    pagBar.appendChild(prev);
+
+    for (let p = 1; p <= totalPages; p++) {
+      if (totalPages > 7 && p > 3 && p < totalPages - 1 && Math.abs(p - currentPage) > 1) {
+        if (p === 4 || p === totalPages - 2) {
+          const dots = document.createElement("span");
+          dots.className = "muted-label";
+          dots.textContent = "...";
+          pagBar.appendChild(dots);
+        }
+        continue;
+      }
+      const b = document.createElement("button");
+      b.className = `page-btn ${p === currentPage ? "active" : ""}`;
+      b.textContent = String(p);
+      b.onclick = () => { currentPage = p; renderLibrary(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+      pagBar.appendChild(b);
+    }
+
+    const next = document.createElement("button");
+    next.className = "page-btn";
+    next.textContent = "Next";
+    next.disabled = currentPage >= totalPages;
+    next.onclick = () => { currentPage++; renderLibrary(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    pagBar.appendChild(next);
+    pagBar.classList.remove("hidden");
+  } else {
+    pagBar.classList.add("hidden");
+  }
 }
 
-function createStreamableCard(video) {
+function createStreamableVideoCard(video) {
   const isAdmin = Boolean(adminToken);
-  const globalIdx = currentVideos.findIndex((item) => item.id === video.id);
-  const pb = getPlaybackSource(video);
+  const isSelected = selectedVideoIds.has(video.id);
   const thumbUrl = getVideoThumbnail(video);
-  const secIds = getVideoSectionIds(video);
-  const listNames = secIds.map((id) => sections.find((s) => s.id === id)?.title).filter(Boolean);
+  const soloUrl = getSoloWatchUrl(video);
+  const shortDisplay = soloUrl.replace(/^https?:\/\//, "");
+  const vLabels = getVideoLabels(video);
+  const labelNames = vLabels.map((id) => labels.find((l) => l.id === id)?.title).filter(Boolean);
+  const labelText = labelNames.length > 0 ? labelNames.join(", ") : "None";
 
-  const metaParts = [];
-  if (video.plays !== undefined) metaParts.push(`${video.plays} views`);
-  if (video.size) metaParts.push(formatBytes(video.size));
+  const privacyBadge = video.privacy?.visibility === "private"
+    ? "Private"
+    : (video.privacy?.hasPassword ? "Password" : (video.privacy?.visibility === "unlisted" ? "Hidden" : ""));
 
   const card = document.createElement("article");
-  card.className = "video-card";
+  card.className = `video-card ${isSelected ? "selected" : ""}`;
 
   card.innerHTML = `
     <div class="card-thumb-wrap">
       <div class="card-thumb">
-        ${thumbUrl ? "" : `<svg class="thumb-placeholder" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`}
+        ${thumbUrl ? "" : `<svg class="thumb-placeholder" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`}
       </div>
-      <div class="card-play-hover">
-        <div class="play-pill-icon">
+      ${isAdmin ? `<input type="checkbox" class="card-checkbox" ${isSelected ? "checked" : ""} aria-label="Select video" />` : ""}
+      <button class="card-views-badge" title="View analytics">${video.plays || 0} ${video.plays === 1 ? "view" : "views"}</button>
+      ${privacyBadge ? `<span class="card-privacy-badge">${privacyBadge}</span>` : ""}
+      ${video.duration ? `<span class="card-duration">${escapeHtml(video.duration)}</span>` : ""}
+      <div class="card-play-overlay">
+        <div class="card-play-circle">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
         </div>
       </div>
-      ${video.duration ? `<span class="card-duration">${escapeHtml(video.duration)}</span>` : ""}
-      ${isAdmin ? `
-        <button class="card-thumb-edit-btn" title="Set Custom Thumbnail">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-          Thumbnail
-        </button>` : ""}
     </div>
 
-    <div class="card-content">
-      <div>
-        <div class="card-title" title="${escapeHtml(video.title)}">${escapeHtml(video.title)}</div>
-        <div class="card-meta">
-          <span>${escapeHtml(metaParts.join(" · ") || getSourceLabel(getVideoSource(video)))}</span>
-          ${listNames.slice(0, 2).map((n) => `<span class="list-chip">${escapeHtml(n)}</span>`).join("")}
-        </div>
+    <div class="card-meta-block">
+      <input type="text" class="card-title-input" value="${escapeHtml(video.title || "")}" placeholder="Add a title" ${isAdmin ? "" : "readonly"} />
+
+      <div class="card-link-row">
+        <a class="card-shortlink" href="${soloUrl}" target="_blank" rel="noopener" title="${soloUrl}">${escapeHtml(shortDisplay)}</a>
+        <button class="copy-link-inline-btn">Copy Link</button>
       </div>
 
-      <div class="card-actions">
-        <button class="st-btn st-btn-primary st-btn-sm copy-link-btn" title="Copy Solo Watch Link">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-          Copy Link
-        </button>
+      <button class="card-label-pill" title="Edit labels">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor"/></svg>
+        <span>${escapeHtml(labelText)}</span>
+      </button>
+    </div>
 
-        <div class="dropdown-wrap">
-          <button class="st-btn st-btn-outline st-btn-sm dl-toggle-btn" title="Download Video or Audio">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            Download ▾
-          </button>
-          <div class="dropdown-menu hidden dl-menu">
-            <button class="dropdown-item dl-video-opt" ${pb.downloadable ? "" : "disabled"}>
-              🎬 Full Video (MP4)
-            </button>
-            <button class="dropdown-item dl-audio-opt" ${pb.downloadable ? "" : "disabled"}>
-              🎵 Audio Only (MP3)
-            </button>
-          </div>
-        </div>
-
-        <div class="dropdown-wrap">
-          <button class="st-btn st-btn-ghost st-btn-icon more-toggle-btn" title="More Options">⋯</button>
-          <div class="dropdown-menu hidden more-menu">
-            <a class="dropdown-item" href="${getSoloWatchUrl(video)}" target="_blank" rel="noopener">↗ Open Solo Watch Page</a>
-            <button class="dropdown-item copy-embed-opt">&lt;/&gt; Copy Embed Code</button>
-            ${isAdmin ? `
-              <div class="dropdown-sep"></div>
-              <button class="dropdown-item set-thumb-opt">🖼 Set Thumbnail</button>
-              <button class="dropdown-item edit-video-opt">✎ Edit / Assign Lists</button>
-              ${video.driveFileId ? `<a class="dropdown-item" href="https://drive.google.com/file/d/${encodeURIComponent(video.driveFileId)}/view" target="_blank" rel="noopener">☁ Open in Google Drive</a>` : ""}
-              <button class="dropdown-item danger delete-video-opt">🗑 Remove Video</button>
-            ` : ""}
-          </div>
+    <div class="card-action-bar">
+      <button class="card-bar-btn btn-embed" title="Embed video">&lt;/&gt; Embed</button>
+      <button class="card-bar-btn btn-download" title="Download MP4 or Audio MP3">⬇ Download</button>
+      <div class="dropdown-wrap">
+        <button class="card-bar-btn btn-more" title="More options">⋯ More</button>
+        <div class="card-dropdown-menu hidden more-menu">
+          <button class="card-menu-item opt-analytics">Analytics</button>
+          ${isAdmin ? `
+            <button class="card-menu-item opt-thumb">Edit thumbnail</button>
+            <button class="card-menu-item opt-labels">Edit labels</button>
+            <button class="card-menu-item opt-privacy">Privacy</button>
+            <button class="card-menu-item opt-replace">Replace video</button>
+          ` : ""}
+          <button class="card-menu-item opt-dl-links">Download links</button>
+          ${isAdmin ? `<button class="card-menu-item danger opt-delete">Delete</button>` : ""}
         </div>
       </div>
     </div>
   `;
 
   if (thumbUrl) {
-    const thumbEl = card.querySelector(".card-thumb");
+    const tEl = card.querySelector(".card-thumb");
     const img = new Image();
-    img.onload = () => { thumbEl.style.backgroundImage = `url('${thumbUrl.replace(/'/g, "\\'")}')`; };
+    img.onload = () => { tEl.style.backgroundImage = `url('${thumbUrl.replace(/'/g, "\\'")}')`; };
     img.onerror = () => {
-      thumbEl.innerHTML = `<svg class="thumb-placeholder" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`;
+      tEl.innerHTML = `<svg class="thumb-placeholder" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`;
     };
     img.src = thumbUrl;
   }
 
-  // Open Player Modal
-  card.querySelector(".card-thumb-wrap").addEventListener("click", () => playVideoAtIndex(globalIdx));
-  card.querySelector(".card-title").addEventListener("click", () => playVideoAtIndex(globalIdx));
-
-  // Quick Thumbnail Button
-  card.querySelector(".card-thumb-edit-btn")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openThumbModal(video);
+  // Click thumbnail -> play in modal
+  card.querySelector(".card-thumb-wrap").addEventListener("click", (e) => {
+    if (e.target.closest(".card-checkbox") || e.target.closest(".card-views-badge")) return;
+    openPlayerModal(video);
   });
 
-  // Copy Solo Watch Link
-  card.querySelector(".copy-link-btn").addEventListener("click", (e) => {
-    e.stopPropagation();
-    copyToClipboard(getSoloWatchUrl(video), "Solo watch link copied!");
+  // Bulk Checkbox
+  card.querySelector(".card-checkbox")?.addEventListener("change", (e) => {
+    if (e.target.checked) selectedVideoIds.add(video.id);
+    else selectedVideoIds.delete(video.id);
+    card.classList.toggle("selected", e.target.checked);
+    updateBulkBar();
   });
 
-  // Download Menu Toggle
-  const dlMenu = card.querySelector(".dl-menu");
-  card.querySelector(".dl-toggle-btn").addEventListener("click", (e) => {
+  // Views badge -> Analytics modal
+  card.querySelector(".card-views-badge").addEventListener("click", (e) => {
     e.stopPropagation();
-    const wasHidden = dlMenu.classList.contains("hidden");
-    closeAllDropdowns();
-    if (wasHidden) dlMenu.classList.remove("hidden");
+    openAnalyticsModal(video);
   });
 
-  card.querySelector(".dl-video-opt").addEventListener("click", (e) => {
-    e.stopPropagation();
-    closeAllDropdowns();
-    triggerVideoDownload(video);
-  });
-  card.querySelector(".dl-audio-opt").addEventListener("click", (e) => {
-    e.stopPropagation();
-    closeAllDropdowns();
-    triggerAudioOnlyDownload(video);
+  // Inline title auto-save (Streamable signature!)
+  if (isAdmin) {
+    const titleInput = card.querySelector(".card-title-input");
+    let lastSaved = video.title || "";
+    const commitTitle = async () => {
+      const next = titleInput.value.trim();
+      if (next === lastSaved) return;
+      lastSaved = next;
+      video.title = next;
+      await fetch(`${API_BASE}/edit-video`, {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ id: video.id, title: next })
+      });
+      showToast("Title saved", "success", 1600);
+    };
+    titleInput.addEventListener("blur", commitTitle);
+    titleInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); titleInput.blur(); } });
+  }
+
+  // Copy Solo Link
+  card.querySelector(".copy-link-inline-btn").addEventListener("click", () => {
+    copyToClipboard(soloUrl, "Solo watch link copied!");
   });
 
-  // More Menu Toggle
+  // Label selector pill
+  card.querySelector(".card-label-pill").addEventListener("click", () => {
+    if (!isAdmin) return;
+    openLabelsModal([video.id], vLabels);
+  });
+
+  // Bottom 3-Button Bar
+  card.querySelector(".btn-embed").addEventListener("click", () => openEmbedModal(video));
+  card.querySelector(".btn-download").addEventListener("click", () => openDownloadModal(video));
+
+  // More Menu
   const moreMenu = card.querySelector(".more-menu");
-  card.querySelector(".more-toggle-btn").addEventListener("click", (e) => {
+  card.querySelector(".btn-more").addEventListener("click", (e) => {
     e.stopPropagation();
-    const wasHidden = moreMenu.classList.contains("hidden");
-    closeAllDropdowns();
-    if (wasHidden) moreMenu.classList.remove("hidden");
+    const hidden = moreMenu.classList.contains("hidden");
+    closeAllPopovers();
+    if (hidden) moreMenu.classList.remove("hidden");
   });
 
-  card.querySelector(".copy-embed-opt").addEventListener("click", (e) => {
-    e.stopPropagation();
-    closeAllDropdowns();
-    copyToClipboard(getEmbedSnippet(video), "Embed HTML copied!");
-  });
-  card.querySelector(".set-thumb-opt")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    closeAllDropdowns();
-    openThumbModal(video);
-  });
-  card.querySelector(".edit-video-opt")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    closeAllDropdowns();
-    openVideoEditModal(video);
-  });
-  card.querySelector(".delete-video-opt")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    closeAllDropdowns();
-    deleteVideo(video);
-  });
+  card.querySelector(".opt-analytics").addEventListener("click", () => { closeAllPopovers(); openAnalyticsModal(video); });
+  card.querySelector(".opt-thumb")?.addEventListener("click", () => { closeAllPopovers(); openThumbModal(video); });
+  card.querySelector(".opt-labels")?.addEventListener("click", () => { closeAllPopovers(); openLabelsModal([video.id], vLabels); });
+  card.querySelector(".opt-privacy")?.addEventListener("click", () => { closeAllPopovers(); openPrivacyModal(video); });
+  card.querySelector(".opt-replace")?.addEventListener("click", () => { closeAllPopovers(); openReplaceModal(video); });
+  card.querySelector(".opt-dl-links").addEventListener("click", () => { closeAllPopovers(); openDownloadModal(video); });
+  card.querySelector(".opt-delete")?.addEventListener("click", () => { closeAllPopovers(); deleteSingleVideo(video); });
 
   return card;
 }
 
-document.getElementById("gallery-search")?.addEventListener("input", renderGallery);
-document.getElementById("gallery-sort-select")?.addEventListener("change", renderGallery);
-document.getElementById("clear-search-btn")?.addEventListener("click", () => {
+// Search & Sort Controls
+document.getElementById("search-toggle-btn")?.addEventListener("click", () => {
   const input = document.getElementById("gallery-search");
-  if (input) { input.value = ""; renderGallery(); input.focus(); }
+  input.classList.toggle("hidden");
+  if (!input.classList.contains("hidden")) input.focus();
+  else { input.value = ""; renderLibrary(); }
 });
-document.getElementById("toggle-view-btn")?.addEventListener("click", () => {
-  isListView = !isListView;
-  document.getElementById("view-icon-list")?.classList.toggle("hidden", isListView);
-  document.getElementById("view-icon-grid")?.classList.toggle("hidden", !isListView);
-  renderGallery();
+document.getElementById("gallery-search")?.addEventListener("input", () => { currentPage = 1; renderLibrary(); });
+document.getElementById("gallery-sort-select")?.addEventListener("change", () => { currentPage = 1; renderLibrary(); });
+
+// ================= BULK SELECTION BAR =================
+
+function updateBulkBar() {
+  const bar = document.getElementById("bulk-bar");
+  const count = selectedVideoIds.size;
+  if (!bar) return;
+  bar.classList.toggle("hidden", count === 0);
+  document.getElementById("bulk-count-text").textContent = `${count} ${count === 1 ? "item" : "items"} selected`;
+  document.getElementById("bulk-share-collection-btn").disabled = count < 2;
+}
+
+document.getElementById("bulk-clear-btn")?.addEventListener("click", () => {
+  selectedVideoIds.clear();
+  renderLibrary();
 });
 
-// ================= FULL GOOGLE DRIVE BROWSER & LIST CURATOR =================
+document.getElementById("bulk-edit-labels-btn")?.addEventListener("click", () => {
+  openLabelsModal(Array.from(selectedVideoIds), []);
+});
+
+document.getElementById("bulk-share-collection-btn")?.addEventListener("click", async () => {
+  const ids = Array.from(selectedVideoIds);
+  if (ids.length < 2) return;
+  const title = prompt("Collection title:", "Shared Collection");
+  if (title === null) return;
+  const res = await fetch(`${API_BASE}/collections`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ title: title.trim() || "Untitled collection", videoIds: ids })
+  });
+  if (res.ok) {
+    const col = await res.json();
+    const url = getCollectionUrl(col.code);
+    selectedVideoIds.clear();
+    renderLibrary();
+    copyToClipboard(url, "Collection created & link copied!");
+  }
+});
+
+document.getElementById("bulk-delete-btn")?.addEventListener("click", async () => {
+  const ids = Array.from(selectedVideoIds);
+  if (ids.length === 0) return;
+  if (!confirm(`Remove ${ids.length} selected video(s) from the portal?`)) return;
+  const trashDrive = confirm("Also move Google Drive files to Trash? (Cancel = keep files in Drive)");
+  await fetch(`${API_BASE}/bulk-delete`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ids, deleteFromDrive: trashDrive })
+  });
+  selectedVideoIds.clear();
+  await loadDashboardData();
+  showToast(`Deleted ${ids.length} video(s)`, "info");
+});
+
+// ================= UPLOAD BANNER & PASTE URL =================
+
+const uploadBanner = document.getElementById("upload-banner");
+const uploadFileInput = document.getElementById("upload-file-input");
+
+document.getElementById("upload-video-cta")?.addEventListener("click", () => uploadFileInput?.click());
+uploadBanner?.addEventListener("dragover", (e) => { e.preventDefault(); uploadBanner.classList.add("dragover"); });
+uploadBanner?.addEventListener("dragleave", () => uploadBanner.classList.remove("dragover"));
+uploadBanner?.addEventListener("drop", (e) => {
+  e.preventDefault();
+  uploadBanner.classList.remove("dragover");
+  if (e.dataTransfer?.files?.length) uploadFilesToDrive(Array.from(e.dataTransfer.files));
+});
+uploadFileInput?.addEventListener("change", (e) => {
+  if (e.target.files?.length) { uploadFilesToDrive(Array.from(e.target.files)); e.target.value = ""; }
+});
+
+document.getElementById("paste-url-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!adminToken) return;
+  const input = document.getElementById("paste-url-input");
+  const url = input.value.trim();
+  if (!url) return;
+
+  const sectionIds = activeFilter !== "all" && activeFilter !== "unlabeled" ? [activeFilter] : [];
+  const res = await fetch(`${API_BASE}/add-video`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ title: "New Video", url, sectionIds })
+  });
+  if (res.ok) {
+    input.value = "";
+    await loadDashboardData();
+    showToast("Video added from URL!", "success");
+  } else {
+    const err = await res.json().catch(() => ({}));
+    showToast(err.error || "Could not add URL", "error");
+  }
+});
+
+async function uploadChunkedToGoogleDrive(file, sectionId, onProgress) {
+  const initRes = await fetch(`${API_BASE}/drive/upload/init`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ fileName: file.name, mimeType: file.type || "video/mp4", fileSize: file.size, sectionId })
+  });
+  if (initRes.status === 401) { handleExpiredSession(); throw new Error("Session expired"); }
+  const initData = await initRes.json();
+  if (!initRes.ok) throw new Error(initData.error || "Upload init failed");
+
+  let offset = 0;
+  let uploadedFile = null;
+  while (offset < file.size) {
+    const end = Math.min(offset + UPLOAD_CHUNK_SIZE, file.size);
+    const chunk = file.slice(offset, end);
+    const range = `bytes ${offset}-${end - 1}/${file.size}`;
+    let result = null;
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const r = await fetch(`${API_BASE}/drive/upload/chunk`, {
+          method: "PUT",
+          headers: authHeaders({
+            "Content-Type": file.type || "video/mp4",
+            "X-Upload-Url": initData.uploadUrl,
+            "X-Content-Range": range
+          }),
+          body: chunk
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || "Chunk failed");
+        result = d;
+        break;
+      } catch (e) {
+        if (attempt === 3) throw e;
+        await new Promise((res) => setTimeout(res, 700 * attempt));
+      }
+    }
+
+    offset = end;
+    if (onProgress) onProgress(Math.round((offset / file.size) * 100), offset);
+    if (result?.complete && result?.file) uploadedFile = result.file;
+  }
+
+  if (!uploadedFile?.id) throw new Error("Google Drive did not return file ID");
+  return uploadedFile;
+}
+
+function extractLocalVideoMetadata(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const vid = document.createElement("video");
+    vid.preload = "metadata";
+    vid.muted = true;
+    vid.playsInline = true;
+    let done = false;
+    const finish = (r) => { if (done) return; done = true; URL.revokeObjectURL(url); resolve(r); };
+    const timer = setTimeout(() => finish({ duration: "", thumbnail: null }), 7000);
+
+    vid.onloadedmetadata = () => {
+      const dur = formatDurationSeconds(vid.duration);
+      const t = Math.min(Math.max(vid.duration * 0.15, 0.5), Math.max(0, vid.duration - 0.5));
+      if (Number.isFinite(t) && t > 0) vid.currentTime = t;
+      else { clearTimeout(timer); finish({ duration: dur, thumbnail: null }); }
+    };
+    vid.onseeked = () => {
+      clearTimeout(timer);
+      try {
+        const w = 640;
+        const h = vid.videoWidth ? Math.round((vid.videoHeight / vid.videoWidth) * w) : 360;
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        c.getContext("2d").drawImage(vid, 0, 0, w, h);
+        finish({ duration: formatDurationSeconds(vid.duration), thumbnail: c.toDataURL("image/jpeg", 0.78) });
+      } catch {
+        finish({ duration: formatDurationSeconds(vid.duration), thumbnail: null });
+      }
+    };
+    vid.onerror = () => { clearTimeout(timer); finish({ duration: "", thumbnail: null }); };
+    vid.src = url;
+  });
+}
+
+async function uploadFilesToDrive(files) {
+  const queue = document.getElementById("upload-queue");
+  queue.classList.remove("hidden");
+  const targetLabelId = activeFilter !== "all" && activeFilter !== "unlabeled" ? activeFilter : "";
+
+  for (const file of files) {
+    const item = document.createElement("div");
+    item.className = "upload-item";
+    item.innerHTML = `
+      <div class="upload-item-top">
+        <strong>${escapeHtml(file.name)} (${formatBytes(file.size)})</strong>
+        <span class="up-status muted-label">Capturing preview...</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill"></div></div>`;
+    queue.prepend(item);
+
+    const statusEl = item.querySelector(".up-status");
+    const fillEl = item.querySelector(".progress-fill");
+
+    try {
+      const meta = await extractLocalVideoMetadata(file);
+      statusEl.textContent = "Uploading to Google Drive...";
+      const uploaded = await uploadChunkedToGoogleDrive(file, targetLabelId, (pct, bytes) => {
+        fillEl.style.width = `${pct}%`;
+        statusEl.textContent = `${pct}% (${formatBytes(bytes)} / ${formatBytes(file.size)})`;
+      });
+
+      statusEl.textContent = "Finishing...";
+      const comp = await fetch(`${API_BASE}/drive/upload/complete`, {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          driveFileId: uploaded.id,
+          fileName: file.name,
+          title: file.name.replace(/\.[^/.]+$/, "").replace(/_/g, " "),
+          duration: meta.duration,
+          thumbnail: meta.thumbnail,
+          size: file.size,
+          sectionIds: targetLabelId ? [targetLabelId] : []
+        })
+      });
+      if (!comp.ok) throw new Error("Finalize failed");
+      fillEl.style.width = "100%";
+      fillEl.classList.add("done");
+      statusEl.textContent = "Uploaded to Drive!";
+      showToast(`Uploaded "${file.name}"`, "success");
+    } catch (err) {
+      fillEl.classList.add("failed");
+      statusEl.textContent = `Error: ${err.message}`;
+      showToast(err.message, "error");
+    }
+  }
+
+  driveBrowserLoaded = false;
+  await loadDashboardData();
+}
+
+// ================= FULL GOOGLE DRIVE BROWSER =================
 
 async function loadDriveBrowser(reset = true) {
   if (!adminToken) return;
   const grid = document.getElementById("drive-videos-grid");
-  const loadMoreWrap = document.getElementById("drive-load-more-wrap");
+  const moreWrap = document.getElementById("drive-load-more-wrap");
 
   if (reset) {
     driveVideos = [];
     driveNextPageToken = null;
-    grid.innerHTML = `<div class="empty-state"><h3>Loading videos from your Google Drive...</h3></div>`;
-    loadDriveFoldersDropdown();
+    grid.innerHTML = `<div class="empty-state"><h3>Loading your Google Drive videos...</h3></div>`;
+    loadDriveFolders();
   }
 
   const q = (document.getElementById("drive-search-input")?.value || "").trim();
   const folderId = (document.getElementById("drive-folder-filter")?.value || "").trim();
-
   const params = new URLSearchParams({ pageSize: "36" });
   if (q) params.set("q", q);
   if (folderId) params.set("folderId", folderId);
   if (!reset && driveNextPageToken) params.set("pageToken", driveNextPageToken);
 
   try {
-    const res = await fetch(`${API_BASE}/drive/videos?${params.toString()}`, {
-      headers: { Authorization: `Bearer ${adminToken}` }
-    });
+    const res = await fetch(`${API_BASE}/drive/videos?${params.toString()}`, { headers: authHeaders() });
     if (res.status === 401) return handleExpiredSession();
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to list Google Drive videos");
+    if (!res.ok) throw new Error(data.error || "Drive load failed");
 
     driveVideos = reset ? data.files : [...driveVideos, ...data.files];
     driveNextPageToken = data.nextPageToken || null;
     driveBrowserLoaded = true;
-
-    document.getElementById("workspace-count-badge").textContent = `${driveVideos.length} videos`;
-    loadMoreWrap.classList.toggle("hidden", !driveNextPageToken);
+    moreWrap.classList.toggle("hidden", !driveNextPageToken);
     renderDriveBrowserGrid();
   } catch (err) {
-    grid.innerHTML = `<div class="empty-state"><h3>Could not load Google Drive</h3><p>${escapeHtml(err.message)}</p></div>`;
+    grid.innerHTML = `<div class="empty-state"><h3>Could not load Google Drive</h3><p class="muted-label">${escapeHtml(err.message)}</p></div>`;
   }
 }
 
-async function loadDriveFoldersDropdown() {
-  if (!adminToken) return;
-  const select = document.getElementById("drive-folder-filter");
-  if (!select || driveFolders.length > 0) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/drive/folders`, {
-      headers: { Authorization: `Bearer ${adminToken}` }
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    driveFolders = data.folders || [];
-    const currentVal = select.value;
-    select.innerHTML = `<option value="">All Google Drive Folders</option>`;
-    driveFolders.forEach((f) => {
-      const opt = document.createElement("option");
-      opt.value = f.id;
-      opt.textContent = f.id === data.rootFolderId ? `★ ${f.name} (Upload Folder)` : f.name;
-      select.appendChild(opt);
-    });
-    if (currentVal) select.value = currentVal;
-  } catch {}
+async function loadDriveFolders() {
+  if (driveFolders.length > 0) return;
+  const res = await fetch(`${API_BASE}/drive/folders`, { headers: authHeaders() });
+  if (!res.ok) return;
+  const data = await res.json();
+  driveFolders = data.folders || [];
+  const sel = document.getElementById("drive-folder-filter");
+  sel.innerHTML = `<option value="">All Google Drive Folders</option>`;
+  driveFolders.forEach((f) => {
+    const opt = document.createElement("option");
+    opt.value = f.id;
+    opt.textContent = f.id === data.rootFolderId ? `★ ${f.name} (Upload Folder)` : f.name;
+    sel.appendChild(opt);
+  });
 }
 
 function renderDriveBrowserGrid() {
   const grid = document.getElementById("drive-videos-grid");
-  if (!grid) return;
   grid.innerHTML = "";
-
   if (driveVideos.length === 0) {
-    grid.innerHTML = `<div class="empty-state"><h3>No videos found in Google Drive</h3><p>Try clearing your search or selecting "All Google Drive Folders".</p></div>`;
+    grid.innerHTML = `<div class="empty-state"><h3>No videos found</h3></div>`;
     return;
   }
 
@@ -1066,7 +1368,7 @@ function renderDriveBrowserGrid() {
     const card = document.createElement("div");
     card.className = `drive-card ${file.included ? "included" : ""}`;
     const thumbUrl = `${API_BASE}/thumb/gdrive:${encodeURIComponent(file.driveFileId)}`;
-    const selectedSet = new Set(file.sectionIds || []);
+    const selSet = new Set(file.sectionIds || []);
 
     card.innerHTML = `
       <div class="card-thumb-wrap">
@@ -1075,372 +1377,577 @@ function renderDriveBrowserGrid() {
       </div>
       <div class="drive-card-body">
         <div class="drive-card-head">
-          <div class="drive-card-title" title="${escapeHtml(file.name)}">${escapeHtml(file.title)}</div>
-          <span class="${file.included ? "published-pill" : "hidden-pill"}">${file.included ? "In Portal" : "Not Added"}</span>
+          <div class="drive-card-title">${escapeHtml(file.title)}</div>
+          <span class="${file.included ? "pill-ok" : "pill-dim"}">${file.included ? "In Portal" : "Not Added"}</span>
         </div>
-        <div class="card-meta">
-          <span>${escapeHtml(formatBytes(file.size) || "Video")}</span>
-          <a href="https://drive.google.com/file/d/${encodeURIComponent(file.driveFileId)}/view" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;">Open in Drive ↗</a>
+        <div class="muted-label" style="display:flex;justify-content:space-between;">
+          <span>${formatBytes(file.size) || "Video"}</span>
+          <a href="https://drive.google.com/file/d/${encodeURIComponent(file.driveFileId)}/view" target="_blank" style="color:#3b82f6;text-decoration:none;">Open in Drive ↗</a>
         </div>
-        <div class="drive-lists-picker">
-          ${sections.map((sec) => {
-            const checked = selectedSet.has(sec.id);
-            return `
-              <label class="list-toggle-pill ${checked ? "checked" : ""}">
-                <input type="checkbox" value="${sec.id}" ${checked ? "checked" : ""} />
-                ${escapeHtml(sec.title)}
-              </label>`;
-          }).join("")}
+        <div class="drive-labels-wrap">
+          <label class="label-toggle-chip ${file.included && selSet.size === 0 ? "checked" : ""}">
+            <input type="checkbox" class="chk-unlabeled" ${file.included ? "checked" : ""} />
+            In Portal
+          </label>
+          ${labels.map((lbl) => `
+            <label class="label-toggle-chip ${selSet.has(lbl.id) ? "checked" : ""}">
+              <input type="checkbox" class="chk-label" value="${lbl.id}" ${selSet.has(lbl.id) ? "checked" : ""} />
+              ${escapeHtml(lbl.title)}
+            </label>`).join("")}
         </div>
-      </div>
-    `;
+      </div>`;
 
-    // Lazy thumbnail load
-    const thumbEl = card.querySelector(".card-thumb");
+    const tEl = card.querySelector(".card-thumb");
     const img = new Image();
-    img.onload = () => { thumbEl.style.backgroundImage = `url('${thumbUrl}')`; };
-    img.onerror = () => {
-      thumbEl.innerHTML = `<svg class="thumb-placeholder" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`;
-    };
+    img.onload = () => { tEl.style.backgroundImage = `url('${thumbUrl}')`; };
     img.src = thumbUrl;
 
-    // Preview video in player modal when clicking Drive thumbnail
     card.querySelector(".card-thumb-wrap").addEventListener("click", () => {
-      const existingIdx = currentVideos.findIndex((v) => v.driveFileId === file.driveFileId);
-      if (existingIdx >= 0) {
-        playVideoAtIndex(existingIdx);
-      } else {
-        previewDriveFile(file);
-      }
-    });
-
-    // Toggle list inclusion immediately on checkbox click
-    card.querySelectorAll(".list-toggle-pill input").forEach((chk) => {
-      chk.addEventListener("change", async () => {
-        const checkedIds = Array.from(card.querySelectorAll(".list-toggle-pill input:checked")).map((c) => c.value);
-        card.querySelectorAll(".list-toggle-pill").forEach((lbl) => {
-          lbl.classList.toggle("checked", lbl.querySelector("input").checked);
-        });
-
-        try {
-          const res = await fetch(`${API_BASE}/drive/curate`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
-            body: JSON.stringify({
-              driveFileId: file.driveFileId,
-              name: file.name,
-              title: file.title,
-              duration: file.duration,
-              size: file.size,
-              width: file.width,
-              height: file.height,
-              createdTime: file.createdTime,
-              sectionIds: checkedIds,
-              included: checkedIds.length > 0
-            })
-          });
-          if (res.status === 401) return handleExpiredSession();
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || "Update failed");
-
-          file.included = checkedIds.length > 0;
-          file.sectionIds = checkedIds;
-          card.classList.toggle("included", file.included);
-          const badge = card.querySelector(".published-pill, .hidden-pill");
-          badge.className = file.included ? "published-pill" : "hidden-pill";
-          badge.textContent = file.included ? "In Portal" : "Not Added";
-
-          await refreshVideosSilently();
-          showToast(file.included ? `Updated lists for "${file.title}"` : `Removed "${file.title}" from portal`, "success", 2000);
-        } catch (err) {
-          showToast(err.message, "error");
-        }
+      openPlayerModal({
+        id: file.portalId || `gdrive:${file.driveFileId}`,
+        title: file.title,
+        url: `gdrive:${file.driveFileId}`,
+        source: "gdrive",
+        driveFileId: file.driveFileId,
+        shortCode: file.shortCode || file.driveFileId.slice(0, 6),
+        size: file.size,
+        duration: file.duration
       });
     });
+
+    const syncCuration = async (included) => {
+      const checkedLabels = Array.from(card.querySelectorAll(".chk-label:checked")).map((c) => c.value);
+      const isInc = included !== undefined ? included : (checkedLabels.length > 0 || card.querySelector(".chk-unlabeled").checked);
+      const res = await fetch(`${API_BASE}/drive/curate`, {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          driveFileId: file.driveFileId,
+          name: file.name,
+          title: file.title,
+          duration: file.duration,
+          size: file.size,
+          createdTime: file.createdTime,
+          sectionIds: isInc ? checkedLabels : [],
+          included: isInc
+        })
+      });
+      if (!res.ok) return showToast("Update failed", "error");
+      const data = await res.json();
+      file.included = isInc;
+      file.sectionIds = isInc ? checkedLabels : [];
+      if (data.video) { file.portalId = data.video.id; file.shortCode = data.video.shortCode; }
+      card.classList.toggle("included", isInc);
+      card.querySelector(".chk-unlabeled").checked = isInc;
+      if (!isInc) card.querySelectorAll(".chk-label").forEach((c) => { c.checked = false; });
+      card.querySelectorAll(".label-toggle-chip").forEach((l) => l.classList.toggle("checked", l.querySelector("input").checked));
+      const pill = card.querySelector(".pill-ok, .pill-dim");
+      pill.className = isInc ? "pill-ok" : "pill-dim";
+      pill.textContent = isInc ? "In Portal" : "Not Added";
+      await refreshVideosQuiet();
+      showToast(isInc ? `Saved "${file.title}"` : `Removed "${file.title}" from portal`, "success", 1800);
+    };
+
+    card.querySelector(".chk-unlabeled").addEventListener("change", (e) => syncCuration(e.target.checked));
+    card.querySelectorAll(".chk-label").forEach((chk) => chk.addEventListener("change", () => {
+      const any = card.querySelectorAll(".chk-label:checked").length > 0;
+      if (any) card.querySelector(".chk-unlabeled").checked = true;
+      syncCuration(any || card.querySelector(".chk-unlabeled").checked);
+    }));
 
     grid.appendChild(card);
   });
 }
 
-function previewDriveFile(file) {
-  const tempVideo = {
-    id: `gdrive:${file.driveFileId}`,
-    title: file.title,
-    url: `gdrive:${file.driveFileId}`,
-    source: "gdrive",
-    driveFileId: file.driveFileId,
-    duration: file.duration,
-    size: file.size
-  };
-  openPlayerModalWithVideo(tempVideo, -1);
-}
-
-async function refreshVideosSilently() {
-  const res = await fetch(`${API_BASE}/videos`);
-  if (res.ok) {
-    currentVideos = await res.json();
-    renderSidebarLists();
-  }
-}
-
 document.getElementById("drive-search-btn")?.addEventListener("click", () => loadDriveBrowser(true));
 document.getElementById("drive-refresh-btn")?.addEventListener("click", () => loadDriveBrowser(true));
 document.getElementById("drive-folder-filter")?.addEventListener("change", () => loadDriveBrowser(true));
-document.getElementById("drive-search-input")?.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") loadDriveBrowser(true);
-});
+document.getElementById("drive-search-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") loadDriveBrowser(true); });
 document.getElementById("drive-load-more-btn")?.addEventListener("click", () => loadDriveBrowser(false));
 
-// ================= CUSTOM THUMBNAIL MODAL =================
+// ================= COLLECTIONS MANAGEMENT VIEW =================
 
+async function loadCollectionsView() {
+  const card = document.getElementById("collections-list-card");
+  card.innerHTML = `<p class="muted-label">Loading collections...</p>`;
+  const res = await fetch(`${API_BASE}/collections`, { headers: authHeaders() });
+  if (!res.ok) { card.innerHTML = `<p class="muted-label">Could not load collections.</p>`; return; }
+  collectionsList = await res.json();
+
+  if (collectionsList.length === 0) {
+    card.innerHTML = `<p class="muted-label">No collections yet. Select 2+ videos in your library and click "Share Collection".</p>`;
+    return;
+  }
+
+  card.innerHTML = "";
+  collectionsList.forEach((col) => {
+    const url = getCollectionUrl(col.code);
+    const row = document.createElement("div");
+    row.className = "collection-row";
+    row.innerHTML = `
+      <div class="collection-row-meta">
+        <strong>${escapeHtml(col.title)}</strong>
+        <a href="${url}" target="_blank" style="font-size:12.5px;color:#3b82f6;text-decoration:none;">${escapeHtml(url)}</a>
+        <span class="muted-label">${(col.videoIds || []).length} videos</span>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="st-btn st-btn-secondary st-btn-sm col-copy">Copy Link</button>
+        <button class="st-btn st-btn-secondary st-btn-sm col-rename">Rename</button>
+        <button class="st-btn st-btn-danger st-btn-sm col-del">Delete</button>
+      </div>`;
+    row.querySelector(".col-copy").onclick = () => copyToClipboard(url, "Collection link copied!");
+    row.querySelector(".col-rename").onclick = async () => {
+      const next = prompt("Collection title:", col.title);
+      if (!next || !next.trim()) return;
+      await fetch(`${API_BASE}/collection/${encodeURIComponent(col.code)}`, {
+        method: "PUT",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ title: next.trim() })
+      });
+      loadCollectionsView();
+    };
+    row.querySelector(".col-del").onclick = async () => {
+      if (!confirm(`Delete collection "${col.title}"?`)) return;
+      await fetch(`${API_BASE}/collection/${encodeURIComponent(col.code)}`, { method: "DELETE", headers: authHeaders() });
+      loadCollectionsView();
+      showToast("Collection deleted", "info");
+    };
+    card.appendChild(row);
+  });
+}
+
+// ================= MODALS: PLAYER, EMBED, DOWNLOAD, LABELS, THUMBNAIL, PRIVACY, REPLACE =================
+
+function openModal(id) { document.getElementById(id)?.classList.remove("hidden"); }
+function closeModal(id) {
+  document.getElementById(id)?.classList.add("hidden");
+  if (id === "player-modal") {
+    const p = document.getElementById("player");
+    const i = document.getElementById("iframe-player");
+    p.pause(); p.removeAttribute("src"); i.removeAttribute("src");
+    p.classList.add("hidden"); i.classList.add("hidden");
+  }
+  if (id === "thumb-modal") {
+    const tv = document.getElementById("thumb-frame-video");
+    tv.pause(); tv.removeAttribute("src");
+  }
+}
+
+document.querySelectorAll("[data-close-modal]").forEach((el) => {
+  el.addEventListener("click", () => closeModal(el.dataset.closeModal));
+});
+
+function closeAllPopovers() {
+  document.getElementById("account-dropdown")?.classList.add("hidden");
+  document.querySelectorAll(".card-dropdown-menu").forEach((m) => m.classList.add("hidden"));
+}
+document.addEventListener("click", closeAllPopovers);
+
+// 1. Player Modal
+function openPlayerModal(video) {
+  modalPlayerVideo = video;
+  document.getElementById("player-title").textContent = video.title || "Untitled Video";
+  document.getElementById("player-stats-text").textContent = [
+    video.plays !== undefined ? `${video.plays} views` : "",
+    video.duration || "",
+    formatBytes(video.size)
+  ].filter(Boolean).join(" · ");
+  document.getElementById("player-watch-page-btn").href = getSoloWatchUrl(video);
+
+  const pb = getPlaybackSource(video);
+  const p = document.getElementById("player");
+  const i = document.getElementById("iframe-player");
+  const dlV = document.getElementById("player-download-video-btn");
+  const dlA = document.getElementById("player-download-audio-btn");
+
+  if (pb.type === "iframe") {
+    p.classList.add("hidden");
+    dlV.classList.add("hidden");
+    dlA.classList.add("hidden");
+    i.src = pb.url;
+    i.classList.remove("hidden");
+  } else {
+    i.classList.add("hidden");
+    p.src = pb.url;
+    p.classList.remove("hidden");
+    dlV.classList.toggle("hidden", !pb.downloadable);
+    dlA.classList.toggle("hidden", !pb.downloadable);
+    p.load();
+    p.play().catch(() => {});
+  }
+
+  openModal("player-modal");
+  if (!String(video.id).startsWith("gdrive:")) incrementPlay(video.id);
+}
+
+document.getElementById("player-copy-link-btn")?.addEventListener("click", () => { if (modalPlayerVideo) copyToClipboard(getSoloWatchUrl(modalPlayerVideo), "Solo link copied!"); });
+document.getElementById("player-download-video-btn")?.addEventListener("click", () => { if (modalPlayerVideo) triggerVideoDownload(modalPlayerVideo); });
+document.getElementById("player-download-audio-btn")?.addEventListener("click", () => { if (modalPlayerVideo) triggerAudioOnlyDownload(modalPlayerVideo); });
+
+// 2. Embed Modal (Exact Streamable Options!)
+function openEmbedModal(video) {
+  embedTargetVideo = video;
+  updateEmbedCodeBox();
+  openModal("embed-modal");
+}
+
+function updateEmbedCodeBox() {
+  if (!embedTargetVideo) return;
+  const sizeMode = document.querySelector('input[name="embed-size"]:checked')?.value || "responsive";
+  document.getElementById("embed-fixed-dims").classList.toggle("hidden", sizeMode !== "fixed");
+
+  const loop = document.getElementById("embed-opt-loop").checked ? "1" : "0";
+  const autoplay = document.getElementById("embed-opt-autoplay").checked ? "1" : "0";
+  const muted = document.getElementById("embed-opt-muted").checked ? "1" : "0";
+  const controls = document.getElementById("embed-opt-controls").checked ? "1" : "0";
+
+  const src = `${getBaseSiteUrl()}?embed=${encodeURIComponent(getShortCode(embedTargetVideo))}&loop=${loop}&autoplay=${autoplay}&muted=${muted}&controls=${controls}`;
+  let code;
+  if (sizeMode === "fixed") {
+    const w = Number(document.getElementById("embed-width").value) || 640;
+    const h = Number(document.getElementById("embed-height").value) || 360;
+    code = `<iframe src="${src}" width="${w}" height="${h}" frameborder="0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
+  } else {
+    code = `<div style="position:relative;width:100%;height:0;padding-bottom:56.25%;"><iframe src="${src}" frameborder="0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;"></iframe></div>`;
+  }
+  document.getElementById("embed-code-textarea").value = code;
+}
+
+["embed-opt-loop", "embed-opt-autoplay", "embed-opt-muted", "embed-opt-controls", "embed-width", "embed-height"].forEach((id) => {
+  document.getElementById(id)?.addEventListener("input", updateEmbedCodeBox);
+  document.getElementById(id)?.addEventListener("change", updateEmbedCodeBox);
+});
+document.querySelectorAll('input[name="embed-size"]').forEach((r) => r.addEventListener("change", updateEmbedCodeBox));
+document.getElementById("copy-embed-modal-btn")?.addEventListener("click", () => {
+  copyToClipboard(document.getElementById("embed-code-textarea").value, "Embed code copied!");
+});
+
+// 3. Download Modal
+function openDownloadModal(video) {
+  downloadTargetVideo = video;
+  const pb = getPlaybackSource(video);
+  document.getElementById("download-modal-title").textContent = video.title || "Untitled Video";
+  document.getElementById("download-options-list").classList.toggle("hidden", !pb.downloadable);
+  document.getElementById("download-unavailable-msg").classList.toggle("hidden", pb.downloadable);
+  document.getElementById("download-video-meta").textContent = [
+    video.width && video.height ? `${video.width} × ${video.height}` : "Original quality",
+    formatBytes(video.size)
+  ].filter(Boolean).join(" / ");
+  openModal("download-modal");
+}
+
+document.getElementById("dl-modal-video-btn")?.addEventListener("click", () => { if (downloadTargetVideo) triggerVideoDownload(downloadTargetVideo); });
+document.getElementById("dl-modal-audio-btn")?.addEventListener("click", () => { if (downloadTargetVideo) triggerAudioOnlyDownload(downloadTargetVideo); });
+document.getElementById("dl-modal-copy-url-btn")?.addEventListener("click", () => {
+  if (!downloadTargetVideo) return;
+  const pb = getPlaybackSource(downloadTargetVideo);
+  copyToClipboard(pb.url, "Direct MP4 stream URL copied!");
+});
+
+// 4. Labels Modal (Exact Streamable "Labels" modal)
+function openLabelsModal(videoIds, currentLabelIds) {
+  labelsTargetVideoIds = videoIds;
+  const selected = new Set(currentLabelIds || []);
+  const searchInput = document.getElementById("labels-modal-search");
+  searchInput.value = "";
+
+  const renderList = () => {
+    const q = searchInput.value.toLowerCase().trim();
+    const listEl = document.getElementById("labels-modal-list");
+    listEl.innerHTML = "";
+    const filtered = labels.filter((l) => !q || l.title.toLowerCase().includes(q));
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<p class="muted-label" style="padding:8px;">No labels found. Create one using "+" in the sidebar.</p>`;
+      return;
+    }
+    filtered.forEach((lbl) => {
+      const row = document.createElement("label");
+      row.className = "labels-check-item";
+      row.innerHTML = `<input type="checkbox" value="${lbl.id}" ${selected.has(lbl.id) ? "checked" : ""} /> <span>${escapeHtml(lbl.title)}</span>`;
+      row.querySelector("input").addEventListener("change", (e) => {
+        if (e.target.checked) selected.add(lbl.id);
+        else selected.delete(lbl.id);
+      });
+      listEl.appendChild(row);
+    });
+  };
+
+  searchInput.oninput = renderList;
+  renderList();
+
+  document.getElementById("labels-modal-save-btn").onclick = async () => {
+    const nextLabels = Array.from(selected);
+    await fetch(`${API_BASE}/bulk-labels`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ videoIds: labelsTargetVideoIds, sectionIds: nextLabels })
+    });
+    closeModal("labels-modal");
+    selectedVideoIds.clear();
+    await loadDashboardData();
+    showToast("Labels updated!", "success");
+  };
+
+  openModal("labels-modal");
+}
+
+// 5. Create Label Modal
+document.getElementById("create-label-btn")?.addEventListener("click", () => {
+  document.getElementById("edit-label-id").value = "";
+  document.getElementById("label-name-input").value = "";
+  document.getElementById("label-form-heading").textContent = "Create new label";
+  openModal("create-label-modal");
+  setTimeout(() => document.getElementById("label-name-input")?.focus(), 40);
+});
+
+document.getElementById("label-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = document.getElementById("label-name-input").value.trim();
+  if (!name) return;
+  labels.push({ id: `lbl-${Date.now()}`, title: name });
+  await saveRemoteSettings();
+  closeModal("create-label-modal");
+  renderSidebarLabels();
+  if (activeView === "drive") renderDriveBrowserGrid();
+  showToast(`Label "${name}" created`, "success");
+});
+
+// 6. Edit Thumbnail Modal (Streamable Timeline Scrubber + Upload Image)
 function openThumbModal(video) {
   thumbTargetVideo = video;
   pendingThumbDataUrl = null;
-  pendingThumbUrl = null;
-
-  document.getElementById("thumb-modal-video-name").textContent = video.title;
+  document.getElementById("thumb-modal-video-name").textContent = video.title || "Untitled Video";
   document.getElementById("thumb-url-input").value = video.thumbnail || "";
   document.getElementById("thumb-preview-wrap").classList.add("hidden");
 
   const pb = getPlaybackSource(video);
-  const frameTabBtn = document.getElementById("thumb-tab-frame-btn");
-  const frameVideo = document.getElementById("thumb-frame-video");
+  const frameSec = document.getElementById("thumb-frame-section");
+  const vid = document.getElementById("thumb-frame-video");
+  const slider = document.getElementById("thumb-timeline-slider");
+  const tsLabel = document.getElementById("thumb-timestamp-label");
 
   if (pb.type === "video") {
-    frameTabBtn.classList.remove("hidden");
-    frameVideo.src = pb.url;
-  } else {
-    frameTabBtn.classList.add("hidden");
-    frameVideo.removeAttribute("src");
-  }
-
-  switchThumbTab("upload");
-  document.getElementById("thumb-modal").classList.remove("hidden");
-}
-
-function closeThumbModal() {
-  const frameVideo = document.getElementById("thumb-frame-video");
-  frameVideo.pause();
-  frameVideo.removeAttribute("src");
-  document.getElementById("thumb-modal").classList.add("hidden");
-  thumbTargetVideo = null;
-}
-
-function switchThumbTab(tab) {
-  document.querySelectorAll(".seg-tab").forEach((b) => b.classList.toggle("active", b.dataset.thumbTab === tab));
-  document.querySelectorAll(".thumb-tab-pane").forEach((p) => p.classList.toggle("active", p.id === `thumb-pane-${tab}`));
-}
-
-document.querySelectorAll(".seg-tab").forEach((btn) => {
-  btn.addEventListener("click", () => switchThumbTab(btn.dataset.thumbTab));
-});
-
-function setThumbPreview(src) {
-  const wrap = document.getElementById("thumb-preview-wrap");
-  const img = document.getElementById("thumb-preview-img");
-  img.src = src;
-  wrap.classList.remove("hidden");
-}
-
-function processImageFileTo16x9(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const w = 640;
-        const h = 360;
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-
-        // Cover-crop cleanly to 16:9
-        const scale = Math.max(w / img.width, h / img.height);
-        const sw = w / scale;
-        const sh = h / scale;
-        const sx = (img.width - sw) / 2;
-        const sy = (img.height - sh) / 2;
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
-        resolve(canvas.toDataURL("image/jpeg", 0.84));
-      };
-      img.onerror = reject;
-      img.src = reader.result;
+    frameSec.classList.remove("hidden");
+    vid.src = pb.url;
+    vid.onloadedmetadata = () => {
+      slider.max = vid.duration || 100;
+      slider.value = Math.min(2, (vid.duration || 0) * 0.15);
+      vid.currentTime = Number(slider.value);
+      tsLabel.textContent = formatDurationSeconds(vid.currentTime);
     };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
+    slider.oninput = () => {
+      vid.currentTime = Number(slider.value);
+      tsLabel.textContent = formatDurationSeconds(vid.currentTime);
+    };
+  } else {
+    frameSec.classList.add("hidden");
+    vid.removeAttribute("src");
+  }
+
+  openModal("thumb-modal");
 }
 
-const thumbDropzone = document.getElementById("thumb-dropzone");
-const thumbFileInput = document.getElementById("thumb-file-input");
-
-thumbDropzone?.addEventListener("click", () => thumbFileInput?.click());
-thumbDropzone?.addEventListener("dragover", (e) => { e.preventDefault(); });
-thumbDropzone?.addEventListener("drop", async (e) => {
-  e.preventDefault();
-  const f = e.dataTransfer?.files?.[0];
-  if (f) {
-    pendingThumbDataUrl = await processImageFileTo16x9(f);
-    pendingThumbUrl = null;
-    setThumbPreview(pendingThumbDataUrl);
-  }
-});
-
-thumbFileInput?.addEventListener("change", async (e) => {
-  const f = e.target.files?.[0];
-  if (f) {
-    pendingThumbDataUrl = await processImageFileTo16x9(f);
-    pendingThumbUrl = null;
-    setThumbPreview(pendingThumbDataUrl);
-    e.target.value = "";
-  }
-});
+function showThumbPreview(src) {
+  document.getElementById("thumb-preview-img").src = src;
+  document.getElementById("thumb-preview-wrap").classList.remove("hidden");
+}
 
 document.getElementById("capture-frame-btn")?.addEventListener("click", () => {
   const vid = document.getElementById("thumb-frame-video");
-  if (!vid || !vid.videoWidth) return showToast("Wait for the video frame to load first", "error");
+  if (!vid || !vid.videoWidth) return showToast("Wait for video frame to load", "error");
   const w = 640;
   const h = Math.round((vid.videoHeight / vid.videoWidth) * w) || 360;
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  canvas.getContext("2d").drawImage(vid, 0, 0, w, h);
-  pendingThumbDataUrl = canvas.toDataURL("image/jpeg", 0.84);
-  pendingThumbUrl = null;
-  setThumbPreview(pendingThumbDataUrl);
-  showToast("Frame captured!", "success");
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  c.getContext("2d").drawImage(vid, 0, 0, w, h);
+  pendingThumbDataUrl = c.toDataURL("image/jpeg", 0.85);
+  showThumbPreview(pendingThumbDataUrl);
+});
+
+document.getElementById("thumb-upload-img-btn")?.addEventListener("click", () => document.getElementById("thumb-file-input")?.click());
+document.getElementById("thumb-file-input")?.addEventListener("change", (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const w = 640, h = 360;
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const sc = Math.max(w / img.width, h / img.height);
+      const sw = w / sc, sh = h / sc;
+      c.getContext("2d").drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 0, 0, w, h);
+      pendingThumbDataUrl = c.toDataURL("image/jpeg", 0.85);
+      showThumbPreview(pendingThumbDataUrl);
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(f);
+  e.target.value = "";
 });
 
 document.getElementById("thumb-url-input")?.addEventListener("input", (e) => {
-  const val = e.target.value.trim();
-  if (val) {
-    pendingThumbUrl = val;
-    pendingThumbDataUrl = null;
-    setThumbPreview(val);
-  }
+  const u = e.target.value.trim();
+  if (u) { pendingThumbDataUrl = null; showThumbPreview(u); }
 });
 
 document.getElementById("save-thumb-btn")?.addEventListener("click", async () => {
   if (!thumbTargetVideo || !adminToken) return;
   const urlVal = document.getElementById("thumb-url-input").value.trim();
   const payload = pendingThumbDataUrl ? { dataUrl: pendingThumbDataUrl } : (urlVal ? { url: urlVal } : null);
-  if (!payload) return showToast("Choose an image, capture a frame, or paste an image URL", "error");
+  if (!payload) return showToast("Pick a frame, upload an image, or paste a URL", "error");
 
-  const btn = document.getElementById("save-thumb-btn");
-  btn.disabled = true;
-  btn.textContent = "Saving...";
-  try {
-    const res = await fetch(`${API_BASE}/video/${encodeURIComponent(thumbTargetVideo.id)}/thumbnail`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify(payload)
-    });
-    if (res.status === 401) return handleExpiredSession();
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to save thumbnail");
-
-    closeThumbModal();
-    await refreshVideosSilently();
-    renderGallery();
-    showToast("Custom thumbnail saved!", "success");
-  } catch (err) {
-    showToast(err.message, "error");
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Save Thumbnail";
+  const res = await fetch(`${API_BASE}/video/${encodeURIComponent(thumbTargetVideo.id)}/thumbnail`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload)
+  });
+  if (res.ok) {
+    closeModal("thumb-modal");
+    await refreshVideosQuiet();
+    renderLibrary();
+    showToast("Thumbnail saved!", "success");
   }
 });
 
 document.getElementById("reset-thumb-btn")?.addEventListener("click", async () => {
   if (!thumbTargetVideo || !adminToken) return;
-  const res = await fetch(`${API_BASE}/video/${encodeURIComponent(thumbTargetVideo.id)}/thumbnail`, {
-    method: "DELETE",
-    headers: { Authorization: `Bearer ${adminToken}` }
+  await fetch(`${API_BASE}/video/${encodeURIComponent(thumbTargetVideo.id)}/thumbnail`, { method: "DELETE", headers: authHeaders() });
+  closeModal("thumb-modal");
+  await refreshVideosQuiet();
+  renderLibrary();
+  showToast("Reset to auto thumbnail", "info");
+});
+
+// 7. Per-Video Privacy Modal
+function openPrivacyModal(video) {
+  privacyTargetVideo = video;
+  const pv = video.privacy || settings.defaultPrivacy;
+  document.getElementById("privacy-default-banner").classList.toggle("hidden", pv.useDefault === false);
+  document.querySelectorAll('input[name="vid-visibility"]').forEach((r) => { r.checked = r.value === (pv.visibility || "public"); });
+  document.getElementById("vid-allow-download").checked = pv.allowDownload !== false;
+  document.getElementById("vid-allow-share").checked = pv.allowShare !== false;
+  document.getElementById("vid-password-toggle").checked = Boolean(pv.hasPassword);
+  document.getElementById("vid-password-input").value = "";
+  document.getElementById("vid-password-input-wrap").classList.toggle("hidden", !pv.hasPassword);
+  openModal("privacy-modal");
+}
+
+document.getElementById("vid-password-toggle")?.addEventListener("change", (e) => {
+  document.getElementById("vid-password-input-wrap").classList.toggle("hidden", !e.target.checked);
+});
+
+document.getElementById("save-privacy-modal-btn")?.addEventListener("click", async () => {
+  if (!privacyTargetVideo || !adminToken) return;
+  const visibility = document.querySelector('input[name="vid-visibility"]:checked')?.value || "public";
+  const allowDownload = document.getElementById("vid-allow-download").checked;
+  const allowShare = document.getElementById("vid-allow-share").checked;
+  const pwEnabled = document.getElementById("vid-password-toggle").checked;
+  const pwVal = document.getElementById("vid-password-input").value.trim();
+
+  const res = await fetch(`${API_BASE}/video/${encodeURIComponent(privacyTargetVideo.id)}/privacy`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      useDefault: false,
+      visibility,
+      allowDownload,
+      allowShare,
+      password: pwEnabled ? pwVal : "",
+      clearPassword: !pwEnabled
+    })
   });
   if (res.ok) {
-    closeThumbModal();
-    await refreshVideosSilently();
-    renderGallery();
-    showToast("Reverted to automatic thumbnail", "info");
+    closeModal("privacy-modal");
+    await refreshVideosQuiet();
+    renderLibrary();
+    showToast("Privacy settings saved!", "success");
   }
 });
 
-document.getElementById("close-thumb-modal")?.addEventListener("click", closeThumbModal);
-document.getElementById("cancel-thumb-btn")?.addEventListener("click", closeThumbModal);
-document.getElementById("thumb-modal-backdrop")?.addEventListener("click", closeThumbModal);
-
-// ================= IN-PORTAL PLAYER MODAL =================
-
-function playVideoAtIndex(index) {
-  if (index < 0 || index >= currentVideos.length) return;
-  openPlayerModalWithVideo(currentVideos[index], index);
+// 8. Replace Video Modal
+function openReplaceModal(video) {
+  replaceTargetVideo = video;
+  document.getElementById("replace-progress-wrap").classList.add("hidden");
+  openModal("replace-modal");
 }
 
-let modalActiveVideo = null;
+const replaceDrop = document.getElementById("replace-dropzone");
+const replaceInput = document.getElementById("replace-file-input");
+document.getElementById("replace-select-btn")?.addEventListener("click", () => replaceInput?.click());
+replaceDrop?.addEventListener("dragover", (e) => e.preventDefault());
+replaceDrop?.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer?.files?.[0]) executeReplaceVideo(e.dataTransfer.files[0]); });
+replaceInput?.addEventListener("change", (e) => { if (e.target.files?.[0]) executeReplaceVideo(e.target.files[0]); e.target.value = ""; });
 
-function openPlayerModalWithVideo(video, index) {
-  currentActiveVideoIndex = index;
-  modalActiveVideo = video;
+async function executeReplaceVideo(file) {
+  if (!replaceTargetVideo || !adminToken) return;
+  const wrap = document.getElementById("replace-progress-wrap");
+  const status = document.getElementById("replace-status-text");
+  const fill = document.getElementById("replace-progress-fill");
+  wrap.classList.remove("hidden");
+  fill.style.width = "0%";
 
-  const player = document.getElementById("player");
-  const iframe = document.getElementById("iframe-player");
-  const html5Ctrls = document.getElementById("modal-html5-controls");
-  const dlVideoBtn = document.getElementById("player-download-video-btn");
-  const dlAudioBtn = document.getElementById("player-download-audio-btn");
+  try {
+    const meta = await extractLocalVideoMetadata(file);
+    const uploaded = await uploadChunkedToGoogleDrive(file, getVideoLabels(replaceTargetVideo)[0] || "", (pct) => {
+      fill.style.width = `${pct}%`;
+      status.textContent = `Uploading replacement... ${pct}%`;
+    });
 
-  document.getElementById("player-title").textContent = video.title;
-  const meta = [];
-  if (video.plays !== undefined) meta.push(`${video.plays} views`);
-  if (video.duration) meta.push(video.duration);
-  if (video.size) meta.push(formatBytes(video.size));
-  document.getElementById("player-stats-text").textContent = meta.join(" · ");
-  document.getElementById("player-watch-page-btn").href = getSoloWatchUrl(video);
-
-  const pb = getPlaybackSource(video);
-  if (pb.type === "iframe") {
-    player.pause();
-    player.removeAttribute("src");
-    player.classList.add("hidden");
-    html5Ctrls.classList.add("hidden");
-    dlVideoBtn.classList.add("hidden");
-    dlAudioBtn.classList.add("hidden");
-
-    iframe.src = pb.url;
-    iframe.classList.remove("hidden");
-  } else {
-    iframe.removeAttribute("src");
-    iframe.classList.add("hidden");
-    player.src = pb.url;
-    player.playbackRate = Number(document.getElementById("player-speed-select")?.value || 1);
-    player.classList.remove("hidden");
-    html5Ctrls.classList.remove("hidden");
-    dlVideoBtn.classList.toggle("hidden", !pb.downloadable);
-    dlAudioBtn.classList.toggle("hidden", !pb.downloadable);
-    player.load();
-    player.play().catch(() => {});
+    status.textContent = "Swapping video source...";
+    const res = await fetch(`${API_BASE}/video/${encodeURIComponent(replaceTargetVideo.id)}/replace`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ driveFileId: uploaded.id, duration: meta.duration, size: file.size })
+    });
+    if (!res.ok) throw new Error("Replace failed");
+    closeModal("replace-modal");
+    await refreshVideosQuiet();
+    renderLibrary();
+    showToast("Video replaced — URL & views preserved!", "success");
+  } catch (err) {
+    status.textContent = `Error: ${err.message}`;
+    showToast(err.message, "error");
   }
-
-  document.getElementById("prev-video-btn").disabled = index <= 0;
-  document.getElementById("next-video-btn").disabled = index < 0 || index >= currentVideos.length - 1;
-  document.getElementById("player-modal").classList.remove("hidden");
-
-  if (index >= 0) incrementVideoPlay(video.id);
 }
 
-function closePlayerModal() {
-  const player = document.getElementById("player");
-  const iframe = document.getElementById("iframe-player");
-  player.pause();
-  player.removeAttribute("src");
-  iframe.removeAttribute("src");
-  player.classList.add("hidden");
-  iframe.classList.add("hidden");
-  document.getElementById("player-modal").classList.add("hidden");
-  modalActiveVideo = null;
+// 9. Video Analytics Modal
+async function openAnalyticsModal(video) {
+  document.getElementById("analytics-modal-title").textContent = `Analytics — ${video.title || "Untitled"}`;
+  document.getElementById("am-video-views").textContent = video.plays || 0;
+  document.getElementById("am-file-size").textContent = formatBytes(video.size) || "—";
+  document.getElementById("am-total-views").textContent = currentVideos.reduce((s, v) => s + (v.plays || 0), 0);
+  document.getElementById("am-extra-info").textContent = `Shortlink: ${getSoloWatchUrl(video)} · Source: ${getVideoSource(video)}`;
+  openModal("analytics-modal");
 }
 
-function incrementVideoPlay(videoId) {
+// ================= DELETE, SETTINGS SAVE & DRIVE STATUS =================
+
+async function deleteSingleVideo(video) {
+  if (!confirm(`Delete "${video.title || "this video"}" from the portal?`)) return;
+  let deleteFromDrive = false;
+  if (getVideoSource(video) === "gdrive") {
+    deleteFromDrive = confirm("Also move the original file to Google Drive Trash? (Cancel = keep in Drive)");
+  }
+  await fetch(`${API_BASE}/delete-video`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ id: video.id, deleteFromDrive })
+  });
+  await loadDashboardData();
+  showToast("Video deleted", "info");
+}
+
+async function refreshVideosQuiet() {
+  const res = await fetch(`${API_BASE}/videos`, { headers: authHeaders() });
+  if (res.ok) {
+    currentVideos = await res.json();
+    renderSidebarLabels();
+  }
+}
+
+function incrementPlay(videoId) {
   fetch(`${API_BASE}/increment-play`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1448,556 +1955,175 @@ function incrementVideoPlay(videoId) {
   }).catch(() => {});
 }
 
-document.getElementById("close-player")?.addEventListener("click", closePlayerModal);
-document.getElementById("player-modal-backdrop")?.addEventListener("click", closePlayerModal);
-document.getElementById("prev-video-btn")?.addEventListener("click", () => { if (currentActiveVideoIndex > 0) playVideoAtIndex(currentActiveVideoIndex - 1); });
-document.getElementById("next-video-btn")?.addEventListener("click", () => { if (currentActiveVideoIndex < currentVideos.length - 1) playVideoAtIndex(currentActiveVideoIndex + 1); });
-document.getElementById("player-copy-link-btn")?.addEventListener("click", () => { if (modalActiveVideo) copyToClipboard(getSoloWatchUrl(modalActiveVideo), "Solo watch link copied!"); });
-document.getElementById("player-copy-embed-btn")?.addEventListener("click", () => { if (modalActiveVideo) copyToClipboard(getEmbedSnippet(modalActiveVideo), "Embed HTML copied!"); });
-document.getElementById("player-download-video-btn")?.addEventListener("click", () => { if (modalActiveVideo) triggerVideoDownload(modalActiveVideo); });
-document.getElementById("player-download-audio-btn")?.addEventListener("click", () => { if (modalActiveVideo) triggerAudioOnlyDownload(modalActiveVideo); });
-document.getElementById("player-speed-select")?.addEventListener("change", (e) => { const v = document.getElementById("player"); if (v) v.playbackRate = Number(e.target.value) || 1; });
-document.getElementById("player-loop-btn")?.addEventListener("click", (e) => { const v = document.getElementById("player"); if (!v) return; v.loop = !v.loop; e.currentTarget.classList.toggle("active", v.loop); });
-document.getElementById("player-pip-btn")?.addEventListener("click", async () => {
-  const v = document.getElementById("player");
-  if (v && document.pictureInPictureEnabled) {
-    try { if (document.pictureInPictureElement) await document.exitPictureInPicture(); else await v.requestPictureInPicture(); } catch {}
-  }
-});
-
-// ================= STREAMABLE INLINE MP4 UPLOAD TO GOOGLE DRIVE =================
-
-function populateUploadSectionSelect() {
-  const sel = document.getElementById("upload-section-select");
-  if (!sel) return;
-  const prev = sel.value;
-  sel.innerHTML = "";
-  sections.forEach((sec) => {
-    const opt = document.createElement("option");
-    opt.value = sec.id;
-    opt.textContent = `List: ${sec.title}`;
-    sel.appendChild(opt);
-  });
-  if (activeListFilter !== "all" && sections.some((s) => s.id === activeListFilter)) {
-    sel.value = activeListFilter;
-  } else if (prev && sections.some((s) => s.id === prev)) {
-    sel.value = prev;
-  }
-}
-
-const dropzone = document.getElementById("upload-dropzone");
-const uploadFileInput = document.getElementById("upload-file-input");
-
-dropzone?.addEventListener("click", () => uploadFileInput?.click());
-document.getElementById("browse-upload-btn")?.addEventListener("click", () => uploadFileInput?.click());
-dropzone?.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("dragover"); });
-dropzone?.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
-dropzone?.addEventListener("drop", (e) => {
-  e.preventDefault();
-  dropzone.classList.remove("dragover");
-  if (e.dataTransfer?.files?.length) handleUploadFiles(Array.from(e.dataTransfer.files));
-});
-uploadFileInput?.addEventListener("change", (e) => {
-  if (e.target.files?.length) {
-    handleUploadFiles(Array.from(e.target.files));
-    e.target.value = "";
-  }
-});
-
-function extractLocalVideoMetadata(file) {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const video = document.createElement("video");
-    video.preload = "metadata";
-    video.muted = true;
-    video.playsInline = true;
-    let done = false;
-    const finish = (r) => { if (done) return; done = true; URL.revokeObjectURL(url); resolve(r); };
-    const timer = setTimeout(() => finish({ duration: "", thumbnail: null }), 8000);
-
-    video.onloadedmetadata = () => {
-      const dur = formatDurationSeconds(video.duration);
-      const seekTo = Math.min(Math.max(video.duration * 0.15, 0.5), Math.max(0, video.duration - 0.5));
-      if (Number.isFinite(seekTo) && seekTo > 0) video.currentTime = seekTo;
-      else { clearTimeout(timer); finish({ duration: dur, thumbnail: null }); }
-    };
-    video.onseeked = () => {
-      clearTimeout(timer);
-      try {
-        const w = 640;
-        const h = video.videoWidth ? Math.round((video.videoHeight / video.videoWidth) * w) : 360;
-        const c = document.createElement("canvas");
-        c.width = w; c.height = h;
-        c.getContext("2d").drawImage(video, 0, 0, w, h);
-        finish({ duration: formatDurationSeconds(video.duration), thumbnail: c.toDataURL("image/jpeg", 0.78) });
-      } catch {
-        finish({ duration: formatDurationSeconds(video.duration), thumbnail: null });
-      }
-    };
-    video.onerror = () => { clearTimeout(timer); finish({ duration: "", thumbnail: null }); };
-    video.src = url;
-  });
-}
-
-async function handleUploadFiles(files) {
-  if (!adminToken) return;
-  const queueEl = document.getElementById("upload-queue");
-  queueEl.classList.remove("hidden");
-  const sectionId = document.getElementById("upload-section-select")?.value || "default";
-
-  for (const file of files) {
-    await uploadSingleFileToDrive(file, sectionId, queueEl);
-  }
-  await refreshVideosSilently();
-  renderGallery();
-  driveBrowserLoaded = false;
-}
-
-async function uploadSingleFileToDrive(file, sectionId, queueEl) {
-  const item = document.createElement("div");
-  item.className = "upload-item";
-  item.innerHTML = `
-    <div class="upload-item-top">
-      <strong>${escapeHtml(file.name)} (${formatBytes(file.size)})</strong>
-      <span class="upload-status muted-sub">Preparing...</span>
-    </div>
-    <div class="progress-track"><div class="progress-fill"></div></div>
-    <div class="upload-done-actions hidden"></div>
-  `;
-  queueEl.prepend(item);
-
-  const statusEl = item.querySelector(".upload-status");
-  const fillEl = item.querySelector(".progress-fill");
-  const actionsEl = item.querySelector(".upload-done-actions");
-
-  try {
-    statusEl.textContent = "Capturing preview...";
-    const meta = await extractLocalVideoMetadata(file);
-
-    statusEl.textContent = "Starting Google Drive upload...";
-    const initRes = await fetch(`${API_BASE}/drive/upload/init`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ fileName: file.name, mimeType: file.type || "video/mp4", fileSize: file.size, sectionId })
-    });
-    if (initRes.status === 401) return handleExpiredSession();
-    const initData = await initRes.json();
-    if (!initRes.ok) throw new Error(initData.error || "Upload init failed");
-
-    let offset = 0;
-    let uploadedFile = null;
-    while (offset < file.size) {
-      const end = Math.min(offset + UPLOAD_CHUNK_SIZE, file.size);
-      const chunk = file.slice(offset, end);
-      const contentRange = `bytes ${offset}-${end - 1}/${file.size}`;
-
-      let chunkResult = null;
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          const r = await fetch(`${API_BASE}/drive/upload/chunk`, {
-            method: "PUT",
-            headers: {
-              Authorization: `Bearer ${adminToken}`,
-              "Content-Type": file.type || "video/mp4",
-              "X-Upload-Url": initData.uploadUrl,
-              "X-Content-Range": contentRange
-            },
-            body: chunk
-          });
-          const d = await r.json();
-          if (!r.ok) throw new Error(d.error || "Chunk failed");
-          chunkResult = d;
-          break;
-        } catch (e) {
-          if (attempt === 3) throw e;
-          await new Promise((res) => setTimeout(res, 700 * attempt));
-        }
-      }
-
-      offset = end;
-      const pct = Math.round((offset / file.size) * 100);
-      fillEl.style.width = `${pct}%`;
-      statusEl.textContent = `${pct}% (${formatBytes(offset)} / ${formatBytes(file.size)})`;
-      if (chunkResult?.complete && chunkResult?.file) uploadedFile = chunkResult.file;
-    }
-
-    if (!uploadedFile?.id) throw new Error("Drive did not return file ID");
-
-    statusEl.textContent = "Finalizing...";
-    const completeRes = await fetch(`${API_BASE}/drive/upload/complete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({
-        driveFileId: uploadedFile.id,
-        fileName: file.name,
-        title: file.name.replace(/\.[^/.]+$/, "").replace(/_/g, " "),
-        duration: meta.duration,
-        thumbnail: meta.thumbnail,
-        size: file.size,
-        sectionIds: [sectionId]
-      })
-    });
-    const completeData = await completeRes.json();
-    if (!completeRes.ok) throw new Error(completeData.error || "Could not finalize video");
-
-    const v = completeData.video;
-    fillEl.style.width = "100%";
-    fillEl.classList.add("done");
-    statusEl.textContent = "Uploaded to Google Drive";
-
-    actionsEl.innerHTML = `
-      <button class="st-btn st-btn-primary st-btn-sm copy-new-link">Copy Solo Link</button>
-      <a class="st-btn st-btn-outline st-btn-sm" href="${getSoloWatchUrl(v)}" target="_blank" rel="noopener">Open Solo Page ↗</a>
-    `;
-    actionsEl.querySelector(".copy-new-link").addEventListener("click", () => {
-      copyToClipboard(getSoloWatchUrl(v), "Solo watch link copied!");
-    });
-    actionsEl.classList.remove("hidden");
-    showToast(`Uploaded "${v.title}" to Google Drive!`, "success");
-  } catch (err) {
-    fillEl.classList.add("failed");
-    statusEl.textContent = `Error: ${err.message}`;
-    showToast(err.message, "error");
-  }
-}
-
-// ================= ADD / EDIT VIDEO & LIST ASSIGNMENT MODAL =================
-
-function openVideoEditModal(video) {
-  document.getElementById("video-id").value = video ? video.id : "";
-  document.getElementById("video-title").value = video ? (video.title || "") : "";
-  document.getElementById("video-url").value = video ? (video.url || "") : "";
-  document.getElementById("video-duration").value = video ? (video.duration || "") : "";
-  document.getElementById("video-thumb").value = video ? (video.thumbnail || "") : "";
-  document.getElementById("video-description").value = video ? (video.description || "") : "";
-  document.getElementById("video-edit-heading").textContent = video ? "Edit Video & Lists" : "Add Video by URL";
-
-  const selected = new Set(video ? getVideoSectionIds(video) : [activeListFilter !== "all" ? activeListFilter : "default"]);
-  const wrap = document.getElementById("video-lists-checkboxes");
-  wrap.innerHTML = sections.map((sec) => {
-    const chk = selected.has(sec.id);
-    return `
-      <label class="list-toggle-pill ${chk ? "checked" : ""}">
-        <input type="checkbox" value="${sec.id}" ${chk ? "checked" : ""} />
-        ${escapeHtml(sec.title)}
-      </label>`;
-  }).join("");
-
-  wrap.querySelectorAll("input").forEach((c) => {
-    c.addEventListener("change", () => c.closest("label").classList.toggle("checked", c.checked));
-  });
-
-  document.getElementById("video-edit-modal").classList.remove("hidden");
-}
-
-function closeVideoEditModal() {
-  document.getElementById("video-edit-modal").classList.add("hidden");
-}
-
-document.getElementById("close-video-edit")?.addEventListener("click", closeVideoEditModal);
-document.getElementById("cancel-edit-btn")?.addEventListener("click", closeVideoEditModal);
-document.getElementById("video-edit-backdrop")?.addEventListener("click", closeVideoEditModal);
-
-document.getElementById("video-form")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!adminToken) return;
-  const id = document.getElementById("video-id").value;
-  const checkedLists = Array.from(document.querySelectorAll("#video-lists-checkboxes input:checked")).map((c) => c.value);
-  const sectionIds = checkedLists.length > 0 ? checkedLists : ["default"];
-
-  const payload = {
-    id: id || undefined,
-    title: document.getElementById("video-title").value.trim(),
-    url: document.getElementById("video-url").value.trim(),
-    duration: document.getElementById("video-duration").value.trim(),
-    thumbnail: document.getElementById("video-thumb").value.trim(),
-    description: document.getElementById("video-description").value.trim(),
-    sectionIds
-  };
-
-  const res = await fetch(id ? `${API_BASE}/edit-video` : `${API_BASE}/add-video`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
-    body: JSON.stringify(payload)
-  });
-
-  if (res.status === 401) return handleExpiredSession();
-  if (res.ok) {
-    closeVideoEditModal();
-    await refreshVideosSilently();
-    renderGallery();
-    showToast(id ? "Video updated!" : "Video added!", "success");
-  } else {
-    const err = await res.json().catch(() => ({}));
-    showToast(err.error || "Save failed", "error");
-  }
-});
-
-async function deleteVideo(video) {
-  const isDrive = getVideoSource(video) === "gdrive";
-  if (!confirm(`Remove "${video.title}" from the portal?`)) return;
-  let deleteFromDrive = false;
-  if (isDrive) {
-    deleteFromDrive = confirm("Also move the original file to Google Drive Trash? (Cancel = keep file in Drive)");
-  }
-
-  const res = await fetch(`${API_BASE}/delete-video`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
-    body: JSON.stringify({ id: video.id, deleteFromDrive })
-  });
-  if (res.status === 401) return handleExpiredSession();
-  await refreshVideosSilently();
-  renderGallery();
-  driveBrowserLoaded = false;
-  showToast("Video removed", "info");
-}
-
-// ================= DRIVE STATUS, ANALYTICS & SETTINGS =================
-
 async function refreshDriveStatus() {
   if (!adminToken) return;
-  try {
-    const res = await fetch(`${API_BASE}/drive/status`, {
-      headers: { Authorization: `Bearer ${adminToken}` }
-    });
-    if (res.status === 401) return handleExpiredSession();
-    if (!res.ok) return;
-    driveInfo = await res.json();
-
-    const dot = document.getElementById("sidebar-drive-status-dot");
-    const fill = document.getElementById("sidebar-storage-fill");
-    const text = document.getElementById("sidebar-storage-text");
-    const folderNote = document.getElementById("sidebar-folder-note");
-    const destLabel = document.getElementById("upload-destination-label");
-    const openLink1 = document.getElementById("nav-open-drive-folder");
-    const openLink2 = document.getElementById("drive-open-root-btn");
-
-    if (driveInfo.connected) {
-      dot.className = "status-dot ok";
-      const used = Number(driveInfo.storageQuota?.usage || 0);
-      const limit = Number(driveInfo.storageQuota?.limit || 0);
-      const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
-      fill.style.width = `${pct}%`;
-      text.textContent = limit > 0 ? `${formatBytes(used)} of ${formatBytes(limit)} used` : "Connected";
-      const folderLabel = driveInfo.rootFolderName || "Video Portal";
-      folderNote.textContent = `Uploads → Drive / ${folderLabel}`;
-      if (destLabel) destLabel.textContent = `Saved in Google Drive → ${folderLabel} (plus list subfolder)`;
-      if (driveInfo.rootFolderUrl) {
-        if (openLink1) openLink1.href = driveInfo.rootFolderUrl;
-        if (openLink2) openLink2.href = driveInfo.rootFolderUrl;
-      }
-      if (driveInfo.rootFolderId && !document.getElementById("drive-root-folder-input").value) {
-        document.getElementById("drive-root-folder-input").value = driveInfo.rootFolderId;
-      }
-    } else {
-      dot.className = "status-dot warn";
-      text.textContent = "Drive not connected";
-    }
-  } catch {}
-}
-
-async function loadAnalytics() {
-  if (!adminToken) return;
-  const res = await fetch(`${API_BASE}/analytics-stats`, { headers: { Authorization: `Bearer ${adminToken}` } });
+  const res = await fetch(`${API_BASE}/drive/status`, { headers: authHeaders() });
   if (res.status === 401) return handleExpiredSession();
   if (!res.ok) return;
-  analyticsCache = await res.json();
-  document.getElementById("stat-total-videos").textContent = currentVideos.length;
-  document.getElementById("stat-total-sections").textContent = sections.length;
-  document.getElementById("stat-total-plays").textContent = analyticsCache.totalPlays || 0;
-  renderAnalyticsTable();
+  driveInfo = await res.json();
+
+  if (driveInfo.rootFolderUrl) {
+    document.getElementById("nav-open-drive-folder").href = driveInfo.rootFolderUrl;
+    document.getElementById("drive-open-root-btn").href = driveInfo.rootFolderUrl;
+  }
+
+  const box = document.getElementById("usage-drive-summary");
+  if (box) {
+    if (driveInfo.connected) {
+      const used = Number(driveInfo.storageQuota?.usage || 0);
+      const limit = Number(driveInfo.storageQuota?.limit || 0);
+      const pct = limit > 0 ? Math.round((used / limit) * 100) : 0;
+      box.innerHTML = `
+        <div><strong>Google Drive Connected</strong> — ${escapeHtml(driveInfo.user?.emailAddress || "")}</div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <div class="muted-label">${formatBytes(used)} used of ${formatBytes(limit)} (${pct}%) · Upload Folder: <strong>${escapeHtml(driveInfo.rootFolderName || "Video Portal")}</strong></div>`;
+    } else {
+      box.textContent = "Google Drive is not connected.";
+    }
+  }
 }
 
-function renderAnalyticsTable() {
-  const tbody = document.getElementById("analytics-table-body");
-  if (!tbody) return;
-  const q = (document.getElementById("analytics-search-input")?.value || "").toLowerCase();
-  const playsMap = analyticsCache.playCounts || {};
-  const rows = currentVideos
-    .map((v) => ({ v, plays: Number(playsMap[v.id] ?? v.plays ?? 0) }))
-    .filter(({ v }) => !q || (v.title || "").toLowerCase().includes(q))
-    .sort((a, b) => b.plays - a.plays);
-
-  tbody.innerHTML = "";
-  rows.forEach(({ v, plays }) => {
-    const names = getVideoSectionIds(v).map((id) => sections.find((s) => s.id === id)?.title).filter(Boolean).join(", ");
-    const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td><strong>${escapeHtml(v.title)}</strong></td>
-      <td class="muted-sub">${escapeHtml(names || "General")}</td>
-      <td class="muted-sub">${getSourceLabel(getVideoSource(v))}</td>
-      <td style="text-align:right;font-weight:700;">${plays}</td>
-    `;
-    tbody.appendChild(tr);
-  });
-}
-
-document.getElementById("analytics-search-input")?.addEventListener("input", renderAnalyticsTable);
-document.getElementById("refresh-analytics-btn")?.addEventListener("click", loadAnalytics);
-
-document.querySelectorAll(".preset-chip").forEach((chip) => {
-  chip.addEventListener("click", () => {
-    gridSettings.theme = chip.dataset.preset;
-    applyThemeAndBranding();
-    showToast(`Theme preview: ${chip.textContent}`, "info");
-  });
-});
-
-document.getElementById("save-grid-settings-btn")?.addEventListener("click", async () => {
-  gridSettings.pageTitle = document.getElementById("setting-page-title").value.trim() || "Video Gallery";
-  gridSettings.columns = parseInt(document.getElementById("setting-columns").value, 10) || 3;
-  gridSettings.accentColor = document.getElementById("setting-accent-color").value || "#0f90fa";
-  gridSettings.driveRootFolderId = document.getElementById("drive-root-folder-input").value.trim();
-  applyThemeAndBranding();
-  const ok = await saveRemoteSettings();
-  showToast(ok ? "Settings saved!" : "Failed to save settings", ok ? "success" : "error");
-});
-
-document.getElementById("reset-design-btn")?.addEventListener("click", async () => {
-  gridSettings = { ...DEFAULT_SETTINGS, driveRootFolderId: gridSettings.driveRootFolderId || "" };
-  applyThemeAndBranding();
-  syncSettingsInputs();
+// Settings Save Handlers
+document.getElementById("save-profile-btn")?.addEventListener("click", async () => {
+  settings.pageTitle = document.getElementById("setting-page-title").value.trim() || "Video Gallery";
+  settings.darkMode = document.getElementById("profile-dark-mode-toggle").checked;
+  applySettings();
   await saveRemoteSettings();
-  showToast("Streamable Light theme restored!", "success");
+  showToast("Profile saved!", "success");
+});
+
+document.getElementById("save-appearance-btn")?.addEventListener("click", async () => {
+  settings.playerAppearance = {
+    playerColor: document.getElementById("setting-player-color").value || "#0f90fa",
+    watermarkEnabled: document.getElementById("setting-watermark-enabled").checked,
+    watermarkText: document.getElementById("setting-watermark-text").value.trim(),
+    removeBranding: document.getElementById("setting-remove-branding").checked
+  };
+  applySettings();
+  await saveRemoteSettings();
+  showToast("Player Appearance saved!", "success");
+});
+
+document.getElementById("save-default-privacy-btn")?.addEventListener("click", async () => {
+  settings.defaultPrivacy = {
+    visibility: document.querySelector('input[name="def-visibility"]:checked')?.value || "public",
+    allowDownload: document.getElementById("def-allow-download").checked,
+    allowShare: document.getElementById("def-allow-share").checked
+  };
+  await saveRemoteSettings();
+  showToast("Default privacy settings saved!", "success");
+});
+
+document.getElementById("reset-all-privacy-btn")?.addEventListener("click", async () => {
+  if (!confirm("Reset individual privacy overrides on all videos back to defaults?")) return;
+  await fetch(`${API_BASE}/privacy/reset-all`, { method: "POST", headers: authHeaders() });
+  await loadDashboardData();
+  showToast("All video privacy settings reset to default", "success");
+});
+
+document.getElementById("save-drive-folder-btn")?.addEventListener("click", async () => {
+  settings.driveRootFolderId = document.getElementById("drive-root-folder-input").value.trim();
+  await saveRemoteSettings();
+  refreshDriveStatus();
+  showToast("Upload root folder updated!", "success");
 });
 
 document.getElementById("sync-drive-btn")?.addEventListener("click", async () => {
-  if (!adminToken) return;
-  const rootFolderId = document.getElementById("drive-root-folder-input").value.trim();
-  const btn = document.getElementById("sync-drive-btn");
-  btn.disabled = true;
-  btn.textContent = "Syncing...";
-  try {
-    const res = await fetch(`${API_BASE}/drive/sync`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ rootFolderId })
-    });
-    const d = await res.json();
-    if (!res.ok) throw new Error(d.error || "Sync failed");
+  const res = await fetch(`${API_BASE}/drive/sync`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ rootFolderId: document.getElementById("drive-root-folder-input").value.trim() })
+  });
+  const d = await res.json();
+  if (res.ok) {
     document.getElementById("drive-sync-result").textContent = `Synced ${d.foldersSynced} folders · +${d.added} added, ${d.updated} updated.`;
-    await loadGallery();
+    await loadDashboardData();
     showToast("Upload folder synced!", "success");
-  } catch (err) {
-    showToast(err.message, "error");
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Auto-Sync Upload Folder";
+  } else {
+    showToast(d.error || "Sync failed", "error");
   }
 });
 
 document.getElementById("export-json-btn")?.addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify({ gridSettings, sections, videos: currentVideos }, null, 2)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify({ settings, labels, videos: currentVideos }, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `video-portal-backup-${Date.now()}.json`;
+  a.download = `streamable-portal-backup-${Date.now()}.json`;
   a.click();
 });
 document.getElementById("import-json-btn")?.addEventListener("click", () => document.getElementById("import-file-input")?.click());
 document.getElementById("import-file-input")?.addEventListener("change", (e) => {
   const f = e.target.files?.[0];
   if (!f) return;
-  const reader = new FileReader();
-  reader.onload = async (ev) => {
+  const r = new FileReader();
+  r.onload = async (ev) => {
     try {
       const imp = JSON.parse(ev.target.result);
-      if (imp.gridSettings) gridSettings = { ...DEFAULT_SETTINGS, ...imp.gridSettings };
-      if (Array.isArray(imp.sections)) sections = imp.sections;
-      applyThemeAndBranding();
+      if (imp.settings) settings = { ...settings, ...imp.settings };
+      if (Array.isArray(imp.labels)) labels = imp.labels;
       await saveRemoteSettings();
-      await loadGallery();
+      await loadDashboardData();
       showToast("Backup restored!", "success");
-    } catch {
-      showToast("Invalid JSON file", "error");
-    }
+    } catch { showToast("Invalid backup JSON", "error"); }
   };
-  reader.readAsText(f);
+  r.readAsText(f);
 });
 
-// ================= ADMIN AUTH & SECRET TRIGGERS =================
-
-function openLoginModal() {
-  document.getElementById("admin-modal").classList.remove("hidden");
-  setTimeout(() => document.getElementById("admin-password")?.focus(), 50);
-}
-
-function closeLoginModal() {
-  document.getElementById("admin-modal").classList.add("hidden");
-}
+// ================= LOGIN & SECRET TRIGGERS =================
 
 function handleExpiredSession() {
   adminToken = null;
   sessionStorage.removeItem("vg_admin_token");
-  updateAdminUI();
-  openLoginModal();
-  showToast("Session expired — please sign in again", "error");
+  updateAdminVisibility();
+  openModal("admin-modal");
+  showToast("Session expired — please log in again", "error");
 }
-
-document.getElementById("close-admin")?.addEventListener("click", closeLoginModal);
-document.getElementById("admin-modal-backdrop")?.addEventListener("click", closeLoginModal);
 
 document.getElementById("login-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const password = document.getElementById("admin-password").value;
+  const pw = document.getElementById("admin-password").value;
   const errEl = document.getElementById("login-error");
   errEl.textContent = "";
-
   try {
     const res = await fetch(`${API_BASE}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password })
+      body: JSON.stringify({ password: pw })
     });
-    const data = await res.json();
-    if (res.ok && data.token) {
-      adminToken = data.token;
+    const d = await res.json();
+    if (res.ok && d.token) {
+      adminToken = d.token;
       sessionStorage.setItem("vg_admin_token", adminToken);
-      closeLoginModal();
-      updateAdminUI();
-      renderSidebarLists();
-      populateUploadSectionSelect();
-      renderGallery();
-      refreshDriveStatus();
-      showToast("Signed in to Studio!", "success");
+      closeModal("admin-modal");
+      await loadDashboardData();
+      showToast("Signed in!", "success");
     } else {
-      errEl.textContent = data.error || "Invalid password";
+      errEl.textContent = d.error || "Invalid password";
     }
-  } catch {
-    errEl.textContent = "Network error";
-  }
+  } catch { errEl.textContent = "Network error"; }
 });
 
 let keyBuffer = "";
 window.addEventListener("keydown", async (e) => {
   const tag = e.target ? e.target.tagName : "";
-  const isTyping = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
-
   if (e.key === "Escape") {
-    closePlayerModal();
-    closeThumbModal();
-    closeVideoEditModal();
-    closeLoginModal();
+    ["player-modal", "embed-modal", "download-modal", "labels-modal", "create-label-modal", "thumb-modal", "privacy-modal", "replace-modal", "analytics-modal", "admin-modal"].forEach(closeModal);
+    closeAllPopovers();
     return;
   }
-
-  if (isTyping || e.key.length > 1) return;
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || e.key.length > 1) return;
   keyBuffer = (keyBuffer + e.key.toLowerCase()).slice(-20);
-  const hash = await sha256(keyBuffer);
-  if (hash === TRIGGER_HASH) {
+  if ((await sha256(keyBuffer)) === TRIGGER_HASH) {
     keyBuffer = "";
-    if (!adminToken) openLoginModal();
-    else showToast("Already signed in to Studio", "info");
+    if (!adminToken) openModal("admin-modal");
   }
 });
 
 document.getElementById("portal-brand")?.addEventListener("dblclick", (e) => {
-  if (e.shiftKey && !adminToken) openLoginModal();
+  if (e.shiftKey && !adminToken) openModal("admin-modal");
 });
-
 window.addEventListener("hashchange", () => {
-  if (window.location.hash === "#admin" && !adminToken) openLoginModal();
+  if (window.location.hash === "#admin" && !adminToken) openModal("admin-modal");
 });
 
-// ================= INIT =================
-loadGallery();
+initApp();

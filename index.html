@@ -7,39 +7,54 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=3" />
-  <!-- Pure JS MP3 encoder for client-side Audio-Only MP3 extraction -->
+  <link rel="stylesheet" href="style.css?v=4" />
   <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" defer></script>
 </head>
-<body>
+<body class="theme-dark">
 
   <!-- ================= 1. CLEAN EMBED MODE (?embed=CODE) ================= -->
   <div id="embed-view" class="embed-view hidden">
+    <div id="embed-watermark" class="video-watermark hidden"></div>
     <video id="embed-video" controls playsinline crossorigin="anonymous" class="hidden"></video>
     <iframe id="embed-iframe" class="hidden" frameborder="0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
-    <div id="embed-error" class="embed-error hidden">Video not found</div>
+    <div id="embed-error" class="embed-error hidden">Video unavailable</div>
   </div>
 
   <!-- ================= 2. CLEAN SOLO WATCH PAGE (?v=CODE) — ONLY THIS VIDEO ================= -->
   <div id="watch-view" class="watch-view hidden">
-    <main class="solo-watch-shell">
-      <div class="solo-player-card">
-        <div class="solo-player-stage">
+    <main class="solo-watch-container">
+      <!-- Password Gate (shown only when video is password protected) -->
+      <div id="watch-password-gate" class="password-gate-card hidden">
+        <div class="lock-icon-badge">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </div>
+        <h2 id="gate-video-title">Password Protected Video</h2>
+        <p>Enter the password to watch this video.</p>
+        <form id="watch-unlock-form" class="gate-form">
+          <input type="password" id="watch-unlock-password" placeholder="Enter password" required />
+          <button type="submit" class="st-btn st-btn-primary">Unlock Video</button>
+          <p id="watch-unlock-error" class="error-text"></p>
+        </form>
+      </div>
+
+      <!-- Solo Player (Streamable pure white page + dark rounded player) -->
+      <div id="watch-player-section" class="solo-player-section hidden">
+        <div class="solo-player-frame" id="solo-player-frame">
+          <div id="watch-watermark" class="video-watermark hidden"></div>
           <video id="watch-player" controls playsinline crossorigin="anonymous" class="hidden"></video>
           <iframe id="watch-iframe" class="hidden" frameborder="0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
-          <div id="watch-not-found" class="solo-not-found hidden">This video could not be found.</div>
+          <div id="watch-not-found" class="solo-not-found hidden">This video is private or does not exist.</div>
         </div>
 
-        <div class="solo-info-bar">
-          <div class="solo-title-block">
-            <h1 id="watch-title" class="solo-title">Loading video...</h1>
-            <div id="watch-meta-text" class="solo-meta"></div>
-            <p id="watch-description" class="solo-description hidden"></p>
+        <div class="solo-below-bar">
+          <div class="solo-title-area">
+            <h1 id="watch-title" class="solo-title"></h1>
+            <div id="watch-views-text" class="solo-views"></div>
           </div>
 
-          <div class="solo-controls-block">
-            <div class="solo-playback-row" id="watch-html5-controls">
-              <select id="watch-speed-select" class="st-select st-select-sm" title="Playback Speed">
+          <div class="solo-actions-area">
+            <div class="solo-controls-cluster" id="watch-html5-controls">
+              <select id="watch-speed-select" class="solo-select" title="Speed">
                 <option value="0.5">0.5x</option>
                 <option value="0.75">0.75x</option>
                 <option value="1" selected>1x</option>
@@ -47,487 +62,726 @@
                 <option value="1.5">1.5x</option>
                 <option value="2">2x</option>
               </select>
-              <button id="watch-loop-btn" class="st-btn st-btn-ghost st-btn-sm" title="Loop">Loop</button>
-              <button id="watch-pip-btn" class="st-btn st-btn-ghost st-btn-sm" title="Picture-in-Picture">PiP</button>
+              <button id="watch-loop-btn" class="solo-btn" title="Loop">Loop</button>
+              <button id="watch-pip-btn" class="solo-btn" title="Picture-in-Picture">PiP</button>
             </div>
 
-            <div class="solo-action-row">
-              <button id="watch-download-video-btn" class="st-btn st-btn-outline st-btn-sm hidden">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                Download Video
-              </button>
-              <button id="watch-download-audio-btn" class="st-btn st-btn-outline st-btn-sm hidden">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-                Audio (MP3)
-              </button>
-              <button id="watch-copy-link-btn" class="st-btn st-btn-primary st-btn-sm">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-                Copy Link
-              </button>
-            </div>
+            <button id="watch-download-video-btn" class="solo-btn hidden">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Download MP4
+            </button>
+            <button id="watch-download-audio-btn" class="solo-btn hidden">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              Audio (MP3)
+            </button>
+            <button id="watch-copy-link-btn" class="solo-btn solo-btn-accent hidden">
+              Copy Link
+            </button>
           </div>
         </div>
       </div>
     </main>
   </div>
 
-  <!-- ================= 3. STREAMABLE-STYLE DASHBOARD PORTAL ================= -->
-  <div id="portal-view" class="app-shell">
-    <!-- Mobile Sidebar Backdrop -->
-    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+  <!-- ================= 3. PUBLIC COLLECTION VIEW (?c=CODE) ================= -->
+  <div id="collection-view" class="collection-view hidden">
+    <header class="col-public-header">
+      <h1 id="col-public-title">Collection</h1>
+      <button id="col-public-copy-btn" class="st-btn st-btn-primary st-btn-sm">Get link</button>
+    </header>
+    <main id="col-public-videos" class="col-public-videos"></main>
+  </div>
 
-    <!-- Left Sidebar (Classic Streamable Layout) -->
-    <aside id="app-sidebar" class="sidebar">
-      <div class="sidebar-top">
-        <div class="sidebar-brand" id="portal-brand" title="Video Portal">
-          <div class="streamable-logo">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M7.5 4.8v14.4L19 12 7.5 4.8z"/></svg>
-          </div>
-          <span id="page-title-heading" class="sidebar-brand-name">Video Gallery</span>
-        </div>
-
-        <button id="sidebar-upload-btn" class="st-btn st-btn-primary sidebar-upload-btn hidden">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          Upload Video
+  <!-- ================= 4. STREAMABLE DASHBOARD PORTAL ================= -->
+  <div id="portal-view" class="dashboard-root">
+    <!-- 50px Full-Width Top Navbar (Exact Streamable Layout) -->
+    <header class="top-navbar">
+      <div class="top-navbar-left">
+        <button id="sidebar-toggle-btn" class="icon-btn" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </button>
+        <div class="navbar-brand" id="portal-brand">
+          <div class="brand-infinity-logo">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+          </div>
+          <span id="page-title-heading" class="navbar-brand-title">Video Gallery</span>
+        </div>
       </div>
 
-      <nav class="sidebar-nav">
-        <div class="nav-group">
-          <button class="nav-item active" id="nav-all-videos" data-view="library" data-list="all">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            <span class="nav-label">All Videos</span>
-            <span class="nav-count" id="nav-count-all">0</span>
+      <div class="top-navbar-right">
+        <!-- My Account Dropdown (Admin) -->
+        <div id="account-menu-wrap" class="dropdown-wrap hidden">
+          <button id="account-menu-btn" class="account-trigger-btn">
+            <span>My Account</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
-        </div>
 
-        <!-- Curated Lists / Categories -->
-        <div class="nav-group">
-          <div class="nav-group-header">
-            <span>LISTS</span>
-            <button id="sidebar-new-list-btn" class="nav-add-btn hidden" title="Create New List">+ New</button>
-          </div>
-          <div id="sidebar-lists-container" class="nav-list-items"></div>
-        </div>
+          <div id="account-dropdown" class="account-dropdown hidden">
+            <div class="menu-section-label">MY SETTINGS</div>
+            <button class="account-menu-item" data-settings-view="profile">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+              My Profile
+            </button>
+            <button class="account-menu-item" data-settings-view="appearance">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="13" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="11.5" r="1.2" fill="currentColor"/></svg>
+              Player Appearance
+            </button>
+            <button class="account-menu-item" data-settings-view="privacy">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              Privacy &amp; Security
+            </button>
+            <button class="account-menu-item" data-settings-view="usage">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+              Drive Storage &amp; Usage
+            </button>
 
-        <!-- Admin-Only Google Drive & Studio Section -->
-        <div id="sidebar-admin-group" class="nav-group hidden">
-          <div class="nav-group-header">
-            <span>GOOGLE DRIVE</span>
-          </div>
-          <button class="nav-item" id="nav-drive-browser" data-view="drive">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-            <span class="nav-label">My Google Drive</span>
-          </button>
-          <a class="nav-item" id="nav-open-drive-folder" href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            <span class="nav-label">Upload Folder ↗</span>
-          </a>
-        </div>
+            <div class="menu-divider"></div>
+            <div class="menu-section-label">THEME</div>
+            <div class="account-menu-toggle-row" id="dark-mode-toggle-row">
+              <span style="display:flex;align-items:center;gap:10px;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                Dark Mode
+              </span>
+              <label class="switch" onclick="event.stopPropagation()">
+                <input type="checkbox" id="dark-mode-checkbox" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
 
-        <div id="sidebar-studio-group" class="nav-group hidden">
-          <div class="nav-group-header">
-            <span>STUDIO</span>
-          </div>
-          <button class="nav-item" id="nav-add-url">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-            <span class="nav-label">Add by URL</span>
-          </button>
-          <button class="nav-item" id="nav-analytics" data-view="analytics">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-            <span class="nav-label">Analytics</span>
-          </button>
-          <button class="nav-item" id="nav-settings" data-view="settings">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span class="nav-label">Settings</span>
-          </button>
-        </div>
-      </nav>
+            <div class="menu-divider"></div>
+            <div class="menu-section-label">MORE OPTIONS</div>
+            <button class="account-menu-item" id="menu-open-collections">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M8 2v4M16 2v4"/></svg>
+              Collections
+            </button>
+            <button class="account-menu-item" id="menu-open-drive">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              My Google Drive
+            </button>
 
-      <!-- Sidebar Footer: Drive Storage Meter (Admin) -->
-      <div id="sidebar-footer" class="sidebar-footer hidden">
-        <div class="storage-card">
-          <div class="storage-row">
-            <span class="storage-title">Google Drive</span>
-            <span id="sidebar-drive-status-dot" class="status-dot"></span>
+            <div class="menu-divider"></div>
+            <button class="account-menu-item" id="menu-logout-btn">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              Log out
+            </button>
           </div>
-          <div class="storage-bar-track"><div id="sidebar-storage-fill" class="storage-bar-fill"></div></div>
-          <div id="sidebar-storage-text" class="storage-sub">Checking storage...</div>
-          <div id="sidebar-folder-note" class="storage-folder-note"></div>
         </div>
-        <button id="sidebar-logout-btn" class="st-btn st-btn-ghost st-btn-sm" style="width:100%;margin-top:8px;">Sign Out</button>
       </div>
-    </aside>
+    </header>
 
-    <!-- Right Main Workspace -->
-    <div class="workspace">
-      <header class="workspace-header">
-        <div class="workspace-header-left">
-          <button id="mobile-menu-btn" class="st-btn st-btn-ghost st-btn-icon mobile-only" aria-label="Menu">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+    <!-- Main Body Below 50px Navbar -->
+    <div class="dashboard-body">
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+      <!-- 275px Collapsible Left Sidebar -->
+      <aside id="app-sidebar" class="sidebar">
+        <nav class="sidebar-nav">
+          <button class="sidebar-item active" id="nav-all-videos">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            <span class="sidebar-item-label">All videos</span>
+            <span class="sidebar-count" id="count-all-videos">0</span>
           </button>
-          <h1 id="workspace-title" class="workspace-title">All Videos</h1>
-          <span id="workspace-count-badge" class="workspace-badge">0</span>
-        </div>
 
-        <div class="workspace-header-right" id="library-toolbar-controls">
-          <div class="search-box">
-            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input type="text" id="gallery-search" placeholder="Search videos..." autocomplete="off" />
-            <button id="clear-search-btn" class="clear-x hidden" aria-label="Clear">&times;</button>
+          <button class="sidebar-item" id="nav-unlabeled">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            <span class="sidebar-item-label">Unlabeled</span>
+            <span class="sidebar-count" id="count-unlabeled">0</span>
+          </button>
+
+          <!-- Labels Section (Exact Streamable Sidebar) -->
+          <div class="sidebar-section-header">
+            <span>Labels</span>
+            <button id="create-label-btn" class="sidebar-add-btn hidden" title="Create new label">+</button>
+          </div>
+          <div id="sidebar-labels-list" class="sidebar-labels-list"></div>
+
+          <!-- Admin Drive & Collections Shortcuts -->
+          <div id="sidebar-drive-section" class="hidden">
+            <div class="sidebar-divider"></div>
+            <div class="sidebar-section-header">
+              <span>Google Drive &amp; Tools</span>
+            </div>
+            <button class="sidebar-item" id="nav-drive-browser">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+              <span class="sidebar-item-label">My Google Drive</span>
+            </button>
+            <button class="sidebar-item" id="nav-collections">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg>
+              <span class="sidebar-item-label">Collections</span>
+            </button>
+            <a class="sidebar-item" id="nav-open-drive-folder" href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span class="sidebar-item-label">Upload Folder ↗</span>
+            </a>
+          </div>
+        </nav>
+      </aside>
+
+      <!-- Main Workspace -->
+      <div class="main-content">
+
+        <!-- ===== VIEW A: VIDEO LIBRARY (EXACT STREAMABLE DASHBOARD) ===== -->
+        <div id="view-library">
+          <!-- 82px Top Upload Banner (Admin) -->
+          <div id="upload-banner" class="streamable-upload-banner hidden">
+            <input type="file" id="upload-file-input" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" multiple class="hidden" />
+            <button id="upload-video-cta" class="st-btn st-btn-primary upload-cta-btn">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              Upload video
+            </button>
+            <form id="paste-url-form" class="paste-url-form">
+              <input type="text" id="paste-url-input" placeholder="Paste a video URL (Google Drive, MP4, YouTube, Streamable) and press Enter" autocomplete="off" />
+            </form>
           </div>
 
-          <select id="gallery-sort-select" class="st-select" title="Sort">
-            <option value="default">Featured</option>
-            <option value="newest">Newest</option>
-            <option value="plays">Most Views</option>
-            <option value="title-asc">A – Z</option>
-          </select>
-
-          <button id="toggle-view-btn" class="st-btn st-btn-outline st-btn-icon" title="Grid / List View">
-            <svg id="view-icon-list" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-            <svg id="view-icon-grid" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-          </button>
-        </div>
-      </header>
-
-      <!-- MAIN PANEL A: VIDEO LIBRARY -->
-      <main id="panel-library" class="workspace-body">
-        <!-- Streamable-Style Inline Dropzone (Admin Only) -->
-        <div id="inline-upload-banner" class="upload-banner hidden">
-          <input type="file" id="upload-file-input" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" multiple class="hidden" />
-          <div class="upload-banner-inner" id="upload-dropzone">
-            <div class="upload-banner-icon">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            </div>
-            <div class="upload-banner-text">
-              <strong>Drop MP4 videos here to upload to Google Drive</strong>
-              <span id="upload-destination-label">Saved in Google Drive → Video Portal</span>
-            </div>
-            <div class="upload-banner-controls" onclick="event.stopPropagation()">
-              <select id="upload-section-select" class="st-select st-select-sm" title="Add to List"></select>
-              <button type="button" id="browse-upload-btn" class="st-btn st-btn-primary st-btn-sm">Select MP4</button>
-            </div>
-          </div>
+          <!-- Upload Progress Queue -->
           <div id="upload-queue" class="upload-queue hidden"></div>
-        </div>
 
-        <!-- Video Grid -->
-        <div id="gallery-container">
-          <div class="skeleton-grid">
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-          </div>
-        </div>
-      </main>
-
-      <!-- MAIN PANEL B: FULL GOOGLE DRIVE BROWSER & LIST CURATOR (Admin Only) -->
-      <section id="panel-drive" class="workspace-body hidden">
-        <div class="drive-browser-toolbar">
-          <div class="drive-toolbar-left">
-            <div class="search-box" style="min-width:240px;">
-              <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input type="text" id="drive-search-input" placeholder="Search all videos in your Google Drive..." />
+          <!-- Category Header + Search / Sort Bar -->
+          <div class="library-header-section">
+            <div class="category-title-row">
+              <h1 id="category-heading" class="category-heading">All videos (0)</h1>
             </div>
+
+            <!-- Bulk Selection Bar (appears when >= 1 video checked) -->
+            <div id="bulk-bar" class="bulk-bar hidden">
+              <div class="bulk-left">
+                <button id="bulk-clear-btn" class="icon-btn" title="Clear selection">&times;</button>
+                <span id="bulk-count-text">0 selected</span>
+              </div>
+              <div class="bulk-actions">
+                <button id="bulk-edit-labels-btn" class="st-btn st-btn-secondary st-btn-sm">Edit Labels</button>
+                <button id="bulk-share-collection-btn" class="st-btn st-btn-secondary st-btn-sm" title="Create shareable Collection">Share Collection</button>
+                <button id="bulk-delete-btn" class="st-btn st-btn-danger st-btn-sm">Delete</button>
+              </div>
+            </div>
+
+            <!-- Search & Sort Filter Bar -->
+            <div class="filter-bar">
+              <div class="filter-left">
+                <button id="search-toggle-btn" class="filter-btn">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  Search
+                </button>
+                <input type="text" id="gallery-search" class="inline-search-input hidden" placeholder="Search by title..." autocomplete="off" />
+              </div>
+
+              <div class="filter-right">
+                <label class="sort-wrap">
+                  <span class="muted-label">Sort:</span>
+                  <select id="gallery-sort-select" class="minimal-select">
+                    <option value="newest">Newest</option>
+                    <option value="plays">Popular</option>
+                    <option value="title-asc">A to Z</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3-Column Streamable Video Grid (12 per page) -->
+          <div id="gallery-container" class="video-grid-wrap">
+            <div class="skeleton-grid">
+              <div class="skeleton-card"></div>
+              <div class="skeleton-card"></div>
+              <div class="skeleton-card"></div>
+            </div>
+          </div>
+
+          <!-- Pagination Bar -->
+          <div id="pagination-bar" class="pagination-bar hidden"></div>
+        </div>
+
+        <!-- ===== VIEW B: FULL GOOGLE DRIVE BROWSER & LABEL CURATOR ===== -->
+        <section id="view-drive" class="subview-container hidden">
+          <div class="subview-header">
+            <div>
+              <h1>My Google Drive</h1>
+              <p class="muted-label">Browse every video across your entire Google Drive. Check labels to publish into your portal — uncheck all to remove from portal (never deletes files from Drive).</p>
+            </div>
+            <a id="drive-open-root-btn" class="st-btn st-btn-secondary st-btn-sm" href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener">Open Upload Folder ↗</a>
+          </div>
+
+          <div class="drive-toolbar">
+            <input type="text" id="drive-search-input" class="st-input" placeholder="Search videos in Google Drive..." />
             <select id="drive-folder-filter" class="st-select">
               <option value="">All Google Drive Folders</option>
             </select>
-            <button id="drive-search-btn" class="st-btn st-btn-primary">Search Drive</button>
-            <button id="drive-refresh-btn" class="st-btn st-btn-outline">Refresh</button>
+            <button id="drive-search-btn" class="st-btn st-btn-primary">Search</button>
+            <button id="drive-refresh-btn" class="st-btn st-btn-secondary">Refresh</button>
           </div>
-          <div class="drive-toolbar-right">
-            <a id="drive-open-root-btn" class="st-btn st-btn-outline st-btn-sm" href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener">Open Upload Folder in Drive ↗</a>
-          </div>
-        </div>
 
-        <div class="drive-helper-strip">
-          <span>Check the lists under any video from your Google Drive to publish it into your portal — uncheck all lists to hide it (files in Drive are never deleted).</span>
-        </div>
-
-        <div id="drive-videos-grid" class="drive-grid"></div>
-        <div id="drive-load-more-wrap" class="load-more-wrap hidden">
-          <button id="drive-load-more-btn" class="st-btn st-btn-outline">Load More Drive Videos</button>
-        </div>
-      </section>
-
-      <!-- MAIN PANEL C: ANALYTICS (Admin Only) -->
-      <section id="panel-analytics" class="workspace-body hidden">
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <span class="kpi-label">Published Videos</span>
-            <strong class="kpi-value" id="stat-total-videos">0</strong>
+          <div id="drive-videos-grid" class="drive-grid"></div>
+          <div id="drive-load-more-wrap" class="pagination-bar hidden">
+            <button id="drive-load-more-btn" class="st-btn st-btn-secondary">Load more videos from Drive</button>
           </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Custom Lists</span>
-            <strong class="kpi-value" id="stat-total-sections">0</strong>
-          </div>
-          <div class="kpi-card accent">
-            <span class="kpi-label">Total Video Views</span>
-            <strong class="kpi-value" id="stat-total-plays">0</strong>
-          </div>
-        </div>
+        </section>
 
-        <div class="st-card" style="margin-top:18px;">
-          <div class="st-card-head">
-            <h3>Views by Video</h3>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input type="text" id="analytics-search-input" placeholder="Filter videos..." class="st-input-sm" />
-              <button id="refresh-analytics-btn" class="st-btn st-btn-outline st-btn-sm">Refresh</button>
+        <!-- ===== VIEW C: COLLECTIONS LIST (/collections) ===== -->
+        <section id="view-collections" class="subview-container hidden">
+          <div class="subview-header">
+            <div>
+              <h1>Collections</h1>
+              <p class="muted-label">Select multiple videos in your library and click "Share Collection" to bundle them into one link.</p>
             </div>
+            <button id="back-from-collections-btn" class="st-btn st-btn-secondary st-btn-sm">← Back to Videos</button>
           </div>
-          <div class="table-wrap">
-            <table class="st-table">
-              <thead>
-                <tr>
-                  <th>Video</th>
-                  <th>Lists</th>
-                  <th>Source</th>
-                  <th style="text-align:right;">Views</th>
-                </tr>
-              </thead>
-              <tbody id="analytics-table-body"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
+          <div id="collections-list-card" class="settings-card"></div>
+        </section>
 
-      <!-- MAIN PANEL D: SETTINGS & APPEARANCE (Admin Only) -->
-      <section id="panel-settings" class="workspace-body hidden">
-        <div class="settings-layout">
-          <div class="st-card">
-            <h3>Portal Branding & Theme</h3>
-            <p class="muted-sub">Customize your portal title, theme mode, and grid layout.</p>
+        <!-- ===== VIEW D: STREAMABLE SETTINGS (2-COLUMN: PROFILE, APPEARANCE, PRIVACY, USAGE) ===== -->
+        <section id="view-settings" class="subview-container hidden">
+          <div class="settings-two-col">
+            <nav class="settings-side-nav">
+              <button class="settings-nav-btn active" data-settings-tab="profile">My Profile</button>
+              <button class="settings-nav-btn" data-settings-tab="appearance">Player Appearance</button>
+              <button class="settings-nav-btn" data-settings-tab="privacy">Privacy &amp; Security</button>
+              <button class="settings-nav-btn" data-settings-tab="usage">Drive Storage &amp; Usage</button>
+              <button class="settings-nav-btn" id="settings-back-btn" style="margin-top:14px;">← Back to Videos</button>
+            </nav>
 
-            <div class="field-row" style="margin-top:14px;">
-              <label for="setting-page-title">Portal Title</label>
-              <input type="text" id="setting-page-title" value="Video Gallery" />
-            </div>
+            <div class="settings-main-col">
+              <!-- Profile -->
+              <div class="settings-card settings-pane active" id="settings-pane-profile">
+                <h2>My Profile</h2>
+                <div class="setting-row">
+                  <div>
+                    <strong>Portal Title</strong>
+                    <p class="muted-label">Displayed in the top navigation bar.</p>
+                  </div>
+                  <input type="text" id="setting-page-title" class="st-input" style="max-width:260px;" />
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <strong>Dark Mode</strong>
+                    <p class="muted-label">Enable dark mode to turn off the lights.</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="profile-dark-mode-toggle" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <strong>Backup &amp; Restore</strong>
+                    <p class="muted-label">Export or restore your labels, settings and metadata JSON.</p>
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <button id="export-json-btn" class="st-btn st-btn-secondary st-btn-sm">Backup JSON</button>
+                    <button id="import-json-btn" class="st-btn st-btn-secondary st-btn-sm">Restore JSON</button>
+                    <input type="file" id="import-file-input" accept=".json" class="hidden" />
+                  </div>
+                </div>
+                <div class="settings-save-row">
+                  <button id="save-profile-btn" class="st-btn st-btn-primary">Save Changes</button>
+                </div>
+              </div>
 
-            <div class="field-row" style="margin-top:14px;">
-              <label>Theme Preset</label>
-              <div class="preset-row">
-                <button type="button" class="preset-chip" data-preset="streamable">Streamable Light (Default)</button>
-                <button type="button" class="preset-chip" data-preset="streamableDark">Streamable Dark</button>
+              <!-- Player Appearance -->
+              <div class="settings-card settings-pane" id="settings-pane-appearance">
+                <h2>Player Appearance</h2>
+                <div class="setting-row">
+                  <div>
+                    <strong>Player Color</strong>
+                    <p class="muted-label">Customize the color of the play controls and watch page accent.</p>
+                  </div>
+                  <input type="color" id="setting-player-color" value="#0f90fa" class="color-picker-btn" />
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <strong>Video Watermark</strong>
+                    <p class="muted-label">Add a subtle watermark to the top left-hand corner of your videos.</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="setting-watermark-enabled" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <strong>Watermark Text</strong>
+                    <p class="muted-label">Shown when watermark is enabled.</p>
+                  </div>
+                  <input type="text" id="setting-watermark-text" class="st-input" placeholder="e.g. Kobi Hemed" style="max-width:240px;" />
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <strong>Remove Portal Branding</strong>
+                    <p class="muted-label">Keep watch pages and embeds completely unbranded.</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="setting-remove-branding" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="settings-save-row">
+                  <button id="save-appearance-btn" class="st-btn st-btn-primary">Save Changes</button>
+                </div>
+              </div>
+
+              <!-- Privacy & Security (Account Defaults) -->
+              <div class="settings-card settings-pane" id="settings-pane-privacy">
+                <h2>Privacy &amp; Security</h2>
+                <p class="muted-label" style="margin-bottom:16px;">Change security and access preferences for videos that use default privacy settings.</p>
+
+                <div class="setting-block">
+                  <strong>Visibility</strong>
+                  <label class="radio-row"><input type="radio" name="def-visibility" value="public" checked /> <span><strong>Public</strong> — Anyone with a link can view.</span></label>
+                  <label class="radio-row"><input type="radio" name="def-visibility" value="unlisted" /> <span><strong>Hide on Portal</strong> — Hidden from public library, playable by direct link &amp; embed.</span></label>
+                  <label class="radio-row"><input type="radio" name="def-visibility" value="private" /> <span><strong>Private</strong> — Only you (signed in) can view.</span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <strong>Allow downloading</strong>
+                    <p class="muted-label">Show Download MP4 &amp; Audio MP3 options on video watch pages.</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="def-allow-download" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <strong>Allow sharing</strong>
+                    <p class="muted-label">Show Copy Link button on video watch pages.</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="def-allow-share" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <strong>Reset individual video privacy settings</strong>
+                    <p class="muted-label">Apply default privacy settings to all videos.</p>
+                  </div>
+                  <button id="reset-all-privacy-btn" class="st-btn st-btn-danger st-btn-sm">Reset settings</button>
+                </div>
+
+                <div class="settings-save-row">
+                  <button id="save-default-privacy-btn" class="st-btn st-btn-primary">Save Changes</button>
+                </div>
+              </div>
+
+              <!-- Drive Storage & Usage -->
+              <div class="settings-card settings-pane" id="settings-pane-usage">
+                <h2>Google Drive Storage &amp; Usage</h2>
+                <div id="usage-drive-summary" class="usage-summary-box">Loading Google Drive info...</div>
+
+                <div class="setting-row" style="margin-top:16px;">
+                  <div>
+                    <strong>Upload Root Folder ID</strong>
+                    <p class="muted-label">Uploaded MP4 files are saved inside this Google Drive folder.</p>
+                  </div>
+                  <input type="text" id="drive-root-folder-input" class="st-input" style="max-width:280px;" />
+                </div>
+
+                <div class="settings-save-row" style="justify-content:space-between;">
+                  <button id="sync-drive-btn" class="st-btn st-btn-secondary">Sync Upload Folder</button>
+                  <button id="save-drive-folder-btn" class="st-btn st-btn-primary">Save Folder ID</button>
+                </div>
+                <p id="drive-sync-result" class="muted-label" style="margin-top:10px;"></p>
               </div>
             </div>
-
-            <div class="settings-mini-grid" style="margin-top:14px;">
-              <div class="field-row">
-                <label for="setting-columns">Cards per Row</label>
-                <input type="number" id="setting-columns" min="2" max="5" value="3" />
-              </div>
-              <div class="field-row">
-                <label for="setting-accent-color">Brand Accent</label>
-                <input type="color" id="setting-accent-color" value="#0f90fa" />
-              </div>
-            </div>
-
-            <div class="btn-row" style="margin-top:18px;">
-              <button id="save-grid-settings-btn" class="st-btn st-btn-primary">Save Settings</button>
-              <button id="reset-design-btn" class="st-btn st-btn-outline">Reset Streamable Default</button>
-            </div>
           </div>
+        </section>
 
-          <div class="st-card">
-            <h3>Google Drive Upload Folder & Backup</h3>
-            <p class="muted-sub">New MP4 uploads from the portal are saved inside this Drive folder.</p>
-
-            <div class="field-row" style="margin-top:14px;">
-              <label for="drive-root-folder-input">Default Upload Root Folder ID</label>
-              <input type="text" id="drive-root-folder-input" placeholder="Google Drive Folder ID" />
-            </div>
-
-            <div class="btn-row" style="margin-top:14px;">
-              <button id="sync-drive-btn" class="st-btn st-btn-outline">Auto-Sync Upload Folder</button>
-              <button id="export-json-btn" class="st-btn st-btn-outline">Backup JSON</button>
-              <button id="import-json-btn" class="st-btn st-btn-outline">Restore JSON</button>
-              <input type="file" id="import-file-input" accept=".json" class="hidden" />
-            </div>
-            <p id="drive-sync-result" class="muted-sub" style="margin-top:10px;"></p>
-          </div>
-        </div>
-      </section>
+      </div>
     </div>
   </div>
 
-  <!-- ================= MODAL: IN-PORTAL VIDEO PLAYER ================= -->
+  <!-- ================= MODALS (STREAMABLE PARITY) ================= -->
+
+  <!-- 1. In-Portal Video Player Modal -->
   <div id="player-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="player-modal-backdrop"></div>
+    <div class="modal-backdrop" data-close-modal="player-modal"></div>
     <div class="modal-dialog modal-lg">
       <div class="modal-head">
-        <div class="modal-title-wrap">
-          <h2 id="player-title"></h2>
-          <span id="player-stats-text" class="muted-sub"></span>
-        </div>
-        <div class="modal-head-actions">
-          <button id="prev-video-btn" class="st-btn st-btn-ghost st-btn-icon" title="Previous">‹</button>
-          <button id="next-video-btn" class="st-btn st-btn-ghost st-btn-icon" title="Next">›</button>
-          <button id="close-player" class="st-btn st-btn-ghost st-btn-icon" aria-label="Close">&times;</button>
+        <h2 id="player-title"></h2>
+        <div class="modal-head-right">
+          <a id="player-watch-page-btn" class="st-btn st-btn-secondary st-btn-sm" target="_blank" rel="noopener">Open Watch Page ↗</a>
+          <button class="icon-btn" data-close-modal="player-modal">&times;</button>
         </div>
       </div>
-
-      <div class="modal-stage">
+      <div class="modal-video-stage">
         <video id="player" controls playsinline crossorigin="anonymous" class="hidden"></video>
         <iframe id="iframe-player" class="hidden" frameborder="0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
       </div>
-
-      <div class="modal-player-footer">
-        <div class="solo-playback-row" id="modal-html5-controls">
-          <select id="player-speed-select" class="st-select st-select-sm">
-            <option value="0.5">0.5x</option>
-            <option value="0.75">0.75x</option>
-            <option value="1" selected>1x</option>
-            <option value="1.25">1.25x</option>
-            <option value="1.5">1.5x</option>
-            <option value="2">2x</option>
-          </select>
-          <button id="player-loop-btn" class="st-btn st-btn-ghost st-btn-sm">Loop</button>
-          <button id="player-pip-btn" class="st-btn st-btn-ghost st-btn-sm">PiP</button>
-        </div>
-
-        <div class="solo-action-row">
-          <button id="player-download-video-btn" class="st-btn st-btn-outline st-btn-sm hidden">Download MP4</button>
-          <button id="player-download-audio-btn" class="st-btn st-btn-outline st-btn-sm hidden">Audio (MP3)</button>
-          <button id="player-copy-link-btn" class="st-btn st-btn-primary st-btn-sm">Copy Solo Link</button>
-          <button id="player-copy-embed-btn" class="st-btn st-btn-outline st-btn-sm">Embed</button>
-          <a id="player-watch-page-btn" class="st-btn st-btn-ghost st-btn-sm" target="_blank" rel="noopener">Solo Page ↗</a>
+      <div class="modal-player-bar">
+        <span id="player-stats-text" class="muted-label"></span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="player-download-video-btn" class="st-btn st-btn-secondary st-btn-sm hidden">Download MP4</button>
+          <button id="player-download-audio-btn" class="st-btn st-btn-secondary st-btn-sm hidden">Audio (MP3)</button>
+          <button id="player-copy-link-btn" class="st-btn st-btn-primary st-btn-sm">Copy Link</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- ================= MODAL: SET CUSTOM THUMBNAIL ================= -->
-  <div id="thumb-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="thumb-modal-backdrop"></div>
+  <!-- 2. Embed Video Modal (Exact Streamable Options!) -->
+  <div id="embed-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="embed-modal"></div>
     <div class="modal-dialog modal-md">
       <div class="modal-head">
-        <h2>Set Video Thumbnail</h2>
-        <button id="close-thumb-modal" class="st-btn st-btn-ghost st-btn-icon">&times;</button>
+        <h2>Embed video</h2>
+        <button class="icon-btn" data-close-modal="embed-modal">&times;</button>
       </div>
+      <textarea id="embed-code-textarea" class="embed-code-box" rows="4" readonly></textarea>
 
-      <p id="thumb-modal-video-name" class="muted-sub" style="margin:0 0 12px;"></p>
-
-      <div class="seg-tabs">
-        <button class="seg-tab active" data-thumb-tab="upload">Upload Image</button>
-        <button class="seg-tab" data-thumb-tab="frame" id="thumb-tab-frame-btn">Pick Video Frame</button>
-        <button class="seg-tab" data-thumb-tab="url">Image URL</button>
-      </div>
-
-      <!-- Tab 1: Upload Image -->
-      <div class="thumb-tab-pane active" id="thumb-pane-upload">
-        <div id="thumb-dropzone" class="mini-dropzone">
-          <input type="file" id="thumb-file-input" accept="image/jpeg,image/png,image/webp" class="hidden" />
-          <p><strong>Click or drop JPG / PNG / WebP image</strong></p>
-          <span class="muted-sub">Automatically optimized to 16:9 HD</span>
+      <div class="embed-options-grid">
+        <div>
+          <strong class="small-heading">Size</strong>
+          <label class="radio-row"><input type="radio" name="embed-size" value="responsive" checked /> Responsive</label>
+          <label class="radio-row"><input type="radio" name="embed-size" value="fixed" /> Fixed</label>
+          <div id="embed-fixed-dims" class="fixed-dims-row hidden">
+            <input type="number" id="embed-width" value="640" class="st-input st-input-xs" />
+            <span>&times;</span>
+            <input type="number" id="embed-height" value="360" class="st-input st-input-xs" />
+            <span class="muted-label">px</span>
+          </div>
+        </div>
+        <div>
+          <strong class="small-heading">Embed options</strong>
+          <label class="check-row"><input type="checkbox" id="embed-opt-loop" checked /> Loop</label>
+          <label class="check-row"><input type="checkbox" id="embed-opt-autoplay" /> Autoplay</label>
+          <label class="check-row"><input type="checkbox" id="embed-opt-muted" /> Mute audio</label>
+          <label class="check-row"><input type="checkbox" id="embed-opt-controls" checked /> Show player controls</label>
         </div>
       </div>
 
-      <!-- Tab 2: Pick Frame from Video -->
-      <div class="thumb-tab-pane" id="thumb-pane-frame">
-        <div class="frame-picker-box">
-          <video id="thumb-frame-video" controls muted playsinline crossorigin="anonymous"></video>
-          <button type="button" id="capture-frame-btn" class="st-btn st-btn-outline" style="margin-top:10px;width:100%;">Capture Current Frame</button>
-        </div>
-      </div>
-
-      <!-- Tab 3: Image URL -->
-      <div class="thumb-tab-pane" id="thumb-pane-url">
-        <div class="field-row">
-          <label for="thumb-url-input">Image URL</label>
-          <input type="url" id="thumb-url-input" placeholder="https://..." />
-        </div>
-      </div>
-
-      <div id="thumb-preview-wrap" class="thumb-preview-wrap hidden">
-        <span class="muted-sub">Preview</span>
-        <img id="thumb-preview-img" alt="Thumbnail preview" />
-      </div>
-
-      <div class="modal-footer-actions">
-        <button type="button" id="reset-thumb-btn" class="st-btn st-btn-ghost">Reset Auto Thumbnail</button>
-        <div style="display:flex;gap:8px;">
-          <button type="button" id="cancel-thumb-btn" class="st-btn st-btn-outline">Cancel</button>
-          <button type="button" id="save-thumb-btn" class="st-btn st-btn-primary">Save Thumbnail</button>
-        </div>
+      <div class="modal-footer">
+        <button class="st-btn st-btn-secondary" data-close-modal="embed-modal">Close</button>
+        <button id="copy-embed-modal-btn" class="st-btn st-btn-primary">Copy</button>
       </div>
     </div>
   </div>
 
-  <!-- ================= MODAL: ADD / EDIT VIDEO & ASSIGN LISTS ================= -->
-  <div id="video-edit-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="video-edit-backdrop"></div>
+  <!-- 3. Download Links Modal (Full Video MP4 + Direct URL + Audio Only MP3) -->
+  <div id="download-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="download-modal"></div>
     <div class="modal-dialog modal-md">
       <div class="modal-head">
-        <h2 id="video-edit-heading">Add Video by URL</h2>
-        <button id="close-video-edit" class="st-btn st-btn-ghost st-btn-icon">&times;</button>
+        <h2>Download</h2>
+        <button class="icon-btn" data-close-modal="download-modal">&times;</button>
       </div>
+      <p id="download-modal-title" class="muted-label" style="margin-bottom:14px;"></p>
 
-      <form id="video-form" class="st-form">
-        <input type="hidden" id="video-id" />
-        <div class="field-row">
-          <label for="video-title">Video Title</label>
-          <input type="text" id="video-title" placeholder="My Project Video" required />
-        </div>
-
-        <div class="field-row">
-          <label for="video-url">Video URL (Google Drive, Direct MP4, YouTube, Streamable)</label>
-          <input type="text" id="video-url" placeholder="https://drive.google.com/file/d/... or MP4 URL" required />
-        </div>
-
-        <div class="two-col">
-          <div class="field-row">
-            <label for="video-duration">Duration</label>
-            <input type="text" id="video-duration" placeholder="02:35" />
+      <div id="download-options-list" class="download-rows">
+        <div class="download-row">
+          <div>
+            <strong>Full Video (Original MP4)</strong>
+            <div id="download-video-meta" class="muted-label">Direct Google Drive stream</div>
           </div>
-          <div class="field-row">
-            <label for="video-thumb">Thumbnail URL (optional)</label>
-            <input type="url" id="video-thumb" placeholder="Auto for Drive & YouTube" />
-          </div>
-        </div>
-
-        <div class="field-row">
-          <label for="video-description">Description (optional — shown on solo watch page)</label>
-          <input type="text" id="video-description" placeholder="Short note for viewers..." />
-        </div>
-
-        <div class="field-row">
-          <label>Include in Lists</label>
-          <div id="video-lists-checkboxes" class="checkbox-pills-wrap"></div>
-        </div>
-
-        <div class="modal-footer-actions">
-          <span></span>
           <div style="display:flex;gap:8px;">
-            <button type="button" id="cancel-edit-btn" class="st-btn st-btn-outline">Cancel</button>
-            <button type="submit" id="save-video-btn" class="st-btn st-btn-primary">Save Video</button>
+            <button id="dl-modal-copy-url-btn" class="st-btn st-btn-secondary st-btn-sm">MP4 URL</button>
+            <button id="dl-modal-video-btn" class="st-btn st-btn-primary st-btn-sm">Download</button>
           </div>
+        </div>
+
+        <div class="download-row">
+          <div>
+            <strong>Audio Only (MP3 — 192kbps)</strong>
+            <div class="muted-label">Extracted cleanly from video track</div>
+          </div>
+          <button id="dl-modal-audio-btn" class="st-btn st-btn-primary st-btn-sm">Download MP3</button>
+        </div>
+      </div>
+
+      <div id="download-unavailable-msg" class="muted-label hidden" style="padding:16px 0;">
+        Direct MP4 &amp; Audio downloads are available for Google Drive &amp; MP4 videos (external YouTube/Streamable links cannot be downloaded directly).
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Labels Assignment Modal (Exact Streamable "Labels" Modal!) -->
+  <div id="labels-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="labels-modal"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-head">
+        <h2>Labels</h2>
+        <button class="icon-btn" data-close-modal="labels-modal">&times;</button>
+      </div>
+      <input type="text" id="labels-modal-search" class="st-input" placeholder="Search for labels" style="width:100%;margin-bottom:12px;" />
+      <div id="labels-modal-list" class="labels-checklist"></div>
+      <div class="modal-footer">
+        <button class="st-btn st-btn-secondary" data-close-modal="labels-modal">Cancel</button>
+        <button id="labels-modal-save-btn" class="st-btn st-btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. Create / Rename Label Modal -->
+  <div id="create-label-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="create-label-modal"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-head">
+        <h2 id="label-form-heading">Create new label</h2>
+        <button class="icon-btn" data-close-modal="create-label-modal">&times;</button>
+      </div>
+      <form id="label-form" class="st-form">
+        <input type="hidden" id="edit-label-id" />
+        <input type="text" id="label-name-input" class="st-input" placeholder="Label name" required />
+        <div class="modal-footer">
+          <button type="button" class="st-btn st-btn-secondary" data-close-modal="create-label-modal">Cancel</button>
+          <button type="submit" class="st-btn st-btn-primary">Save</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- ================= MODAL: ADMIN LOGIN ================= -->
+  <!-- 6. Edit Thumbnail Modal (Streamable Timeline Scrubber + Upload Image) -->
+  <div id="thumb-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="thumb-modal"></div>
+    <div class="modal-dialog modal-md">
+      <div class="modal-head">
+        <h2>Edit thumbnail</h2>
+        <button class="icon-btn" data-close-modal="thumb-modal">&times;</button>
+      </div>
+      <p id="thumb-modal-video-name" class="muted-label" style="margin-bottom:12px;"></p>
+
+      <div id="thumb-frame-section">
+        <div class="thumb-video-preview-wrap">
+          <video id="thumb-frame-video" muted playsinline crossorigin="anonymous"></video>
+        </div>
+        <div class="scrubber-row">
+          <input type="range" id="thumb-timeline-slider" min="0" max="100" step="0.1" value="0" />
+          <span id="thumb-timestamp-label" class="timestamp-pill">0:00</span>
+          <button type="button" id="capture-frame-btn" class="st-btn st-btn-secondary st-btn-sm">Use Frame</button>
+        </div>
+      </div>
+
+      <div id="thumb-preview-wrap" class="thumb-preview-wrap hidden">
+        <span class="muted-label">Selected thumbnail preview:</span>
+        <img id="thumb-preview-img" alt="Selected thumbnail" />
+      </div>
+
+      <div class="thumb-extra-row">
+        <input type="file" id="thumb-file-input" accept="image/jpeg,image/png,image/webp" class="hidden" />
+        <button type="button" id="thumb-upload-img-btn" class="st-btn st-btn-secondary">Upload Image</button>
+        <input type="url" id="thumb-url-input" class="st-input" placeholder="Or paste image URL..." style="flex:1;" />
+      </div>
+
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button type="button" id="reset-thumb-btn" class="st-btn st-btn-secondary st-btn-sm">Reset Auto</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="st-btn st-btn-secondary" data-close-modal="thumb-modal">Cancel</button>
+          <button type="button" id="save-thumb-btn" class="st-btn st-btn-primary">Save Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. Per-Video Privacy Settings Modal (Exact Streamable Modal!) -->
+  <div id="privacy-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="privacy-modal"></div>
+    <div class="modal-dialog modal-md">
+      <div class="modal-head">
+        <h2>Privacy Settings</h2>
+        <button class="icon-btn" data-close-modal="privacy-modal">&times;</button>
+      </div>
+      <div id="privacy-default-banner" class="alert-banner-warn hidden">
+        This video uses default privacy settings.
+      </div>
+
+      <div class="setting-block">
+        <strong>Visibility</strong>
+        <label class="radio-row"><input type="radio" name="vid-visibility" value="public" checked /> <span><strong>Public</strong> — Anyone with a link can view.</span></label>
+        <label class="radio-row"><input type="radio" name="vid-visibility" value="unlisted" /> <span><strong>Hide on Portal</strong> — Hidden from gallery, embeddable &amp; shareable by link.</span></label>
+        <label class="radio-row"><input type="radio" name="vid-visibility" value="private" /> <span><strong>Private</strong> — Only you can view.</span></label>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <strong>Password protection</strong>
+          <p class="muted-label">Only people with the password can view.</p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="vid-password-toggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div id="vid-password-input-wrap" class="hidden" style="margin-bottom:12px;">
+        <input type="password" id="vid-password-input" class="st-input" placeholder="Set viewer password (leave blank to keep existing)" style="width:100%;" />
+      </div>
+
+      <div class="setting-row">
+        <div><strong>Allow downloading</strong><p class="muted-label">Show MP4 &amp; MP3 download buttons on watch page.</p></div>
+        <label class="switch"><input type="checkbox" id="vid-allow-download" checked /><span class="slider"></span></label>
+      </div>
+
+      <div class="setting-row">
+        <div><strong>Allow sharing</strong><p class="muted-label">Show Copy Link button on watch page.</p></div>
+        <label class="switch"><input type="checkbox" id="vid-allow-share" checked /><span class="slider"></span></label>
+      </div>
+
+      <div class="modal-footer">
+        <button class="st-btn st-btn-secondary" data-close-modal="privacy-modal">Cancel</button>
+        <button id="save-privacy-modal-btn" class="st-btn st-btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 8. Replace Video Modal (Keep URL, shortlink, labels & views!) -->
+  <div id="replace-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="replace-modal"></div>
+    <div class="modal-dialog modal-md">
+      <div class="modal-head">
+        <h2>Replace video</h2>
+        <button class="icon-btn" data-close-modal="replace-modal">&times;</button>
+      </div>
+      <p class="muted-label" style="margin-bottom:14px;">
+        Upload a new MP4 file to replace the original video while keeping the exact same URL, shortlink, labels, thumbnail, and views.
+      </p>
+      <div id="replace-dropzone" class="replace-dropzone">
+        <input type="file" id="replace-file-input" accept="video/mp4,video/webm,.mp4,.webm" class="hidden" />
+        <button type="button" id="replace-select-btn" class="st-btn st-btn-primary">Upload a video</button>
+        <p class="muted-label" style="margin-top:8px;">Or drop a video file here</p>
+      </div>
+      <div id="replace-progress-wrap" class="hidden" style="margin-top:14px;">
+        <div class="muted-label" id="replace-status-text">Uploading...</div>
+        <div class="progress-track" style="margin-top:6px;"><div id="replace-progress-fill" class="progress-fill"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 9. Video Analytics Modal -->
+  <div id="analytics-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="analytics-modal"></div>
+    <div class="modal-dialog modal-md">
+      <div class="modal-head">
+        <h2 id="analytics-modal-title">Video Analytics</h2>
+        <button class="icon-btn" data-close-modal="analytics-modal">&times;</button>
+      </div>
+      <div class="analytics-kpi-row">
+        <div class="analytics-kpi"><span class="muted-label">Video Views</span><strong id="am-video-views">0</strong></div>
+        <div class="analytics-kpi"><span class="muted-label">Total Portal Views</span><strong id="am-total-views">0</strong></div>
+        <div class="analytics-kpi"><span class="muted-label">File Size</span><strong id="am-file-size">—</strong></div>
+      </div>
+      <div style="margin-top:14px;" class="muted-label" id="am-extra-info"></div>
+    </div>
+  </div>
+
+  <!-- 10. Admin Sign In Modal -->
   <div id="admin-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="admin-modal-backdrop"></div>
+    <div class="modal-backdrop" data-close-modal="admin-modal"></div>
     <div class="modal-dialog modal-sm">
       <div class="modal-head">
-        <h2>Studio Sign In</h2>
-        <button id="close-admin" class="st-btn st-btn-ghost st-btn-icon">&times;</button>
+        <h2>Log in</h2>
+        <button class="icon-btn" data-close-modal="admin-modal">&times;</button>
       </div>
       <form id="login-form" class="st-form">
-        <p class="muted-sub" style="margin:0;">Sign in to upload MP4s, browse Google Drive, manage lists, and set thumbnails.</p>
-        <input type="password" id="admin-password" placeholder="Studio Password" autocomplete="current-password" required />
-        <button type="submit" class="st-btn st-btn-primary" style="width:100%;">Sign In</button>
+        <input type="password" id="admin-password" class="st-input" placeholder="Password" autocomplete="current-password" required />
+        <button type="submit" class="st-btn st-btn-primary" style="width:100%;">Log in</button>
         <p id="login-error" class="error-text"></p>
       </form>
     </div>
   </div>
 
-  <!-- Floating Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
