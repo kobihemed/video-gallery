@@ -1741,11 +1741,33 @@ function buildTreeNode(folder, pathLabel) {
   return wrapper;
 }
 
+function updateDriveFolderActionsBar() {
+  const bar = document.getElementById("drive-folder-actions-bar");
+  if (!bar) return;
+  const isSpecificFolder = Boolean(selectedDriveFolderId) && selectedDriveFolderId !== "__computers__";
+  bar.classList.toggle("hidden", !isSpecificFolder);
+  if (!isSpecificFolder) return;
+
+  const folderName = (selectedDrivePath || "Folder").split(" › ").pop() || "Folder";
+  const lblEl = document.getElementById("drive-folder-actions-label");
+  if (lblEl) lblEl.textContent = `📁 ${folderName}:`;
+
+  const sel = document.getElementById("drive-folder-label-select");
+  if (sel) {
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">No label (Unlabeled)</option>` +
+      `<option value="__create_from_folder__">+ Create label "${escapeHtml(folderName)}"</option>` +
+      labels.map((l) => `<option value="${escapeHtml(l.id)}">Label: ${escapeHtml(l.title)}</option>`).join("");
+    if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+}
+
 function selectDriveFolder(folderId, pathLabel) {
   selectedDriveFolderId = folderId;
   selectedDrivePath = pathLabel;
   const bc = document.getElementById("drive-breadcrumb");
   if (bc) bc.textContent = pathLabel;
+  updateDriveFolderActionsBar();
   renderDriveFolderTree();
   loadDriveBrowser(true);
 }
@@ -1897,6 +1919,97 @@ function renderDriveBrowserGrid() {
   });
 }
 
+async function curateEntireDriveFolder(included) {
+  if (!selectedDriveFolderId || selectedDriveFolderId === "__computers__") return;
+  const folderName = (selectedDrivePath || "this folder").split(" › ").pop() || "this folder";
+  const includeSubfolders = Boolean(document.getElementById("drive-folder-subfolders-chk")?.checked);
+  const labelSel = document.getElementById("drive-folder-label-select");
+  const chosenLabel = labelSel ? labelSel.value : "";
+
+  const subNote = includeSubfolders ? " (including nested subfolders)" : "";
+  const confirmMsg = included
+    ? `Add ALL videos from "${folderName}"${subNote} to the portal?`
+    : `Remove ALL videos from "${folderName}"${subNote} from the portal?\n\n(All original files stay safe in Google Drive.)`;
+  if (!confirm(confirmMsg)) return;
+
+  const addBtn = document.getElementById("drive-folder-add-btn");
+  const remBtn = document.getElementById("drive-folder-remove-btn");
+  if (addBtn) addBtn.disabled = true;
+  if (remBtn) remBtn.disabled = true;
+  const busyToast = showToast(included ? `Adding videos from "${folderName}"...` : `Removing videos from "${folderName}"...`, "info", 0);
+
+  try {
+    let sectionIds = [];
+    if (included && chosenLabel === "__create_from_folder__") {
+      // Reuse existing label with exact same name if it exists, otherwise create a new global label
+      const existingLbl = labels.find((l) => (l.title || "").trim().toLowerCase() === folderName.trim().toLowerCase());
+      if (existingLbl) {
+        sectionIds = [existingLbl.id];
+      } else {
+        const lRes = await fetch(`${API_BASE}/user/labels`, {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ title: folderName.trim() })
+        });
+        if (!lRes.ok) throw new Error("Failed to create folder label");
+        const lData = await lRes.json();
+        if (lData.label?.id) {
+          labels.push(lData.label);
+          sectionIds = [lData.label.id];
+        }
+      }
+    } else if (included && chosenLabel) {
+      sectionIds = [chosenLabel];
+    }
+
+    const res = await fetch(`${API_BASE}/drive/curate-folder`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        folderId: selectedDriveFolderId,
+        included,
+        includeSubfolders,
+        sectionIds
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Folder action failed");
+
+    if (busyToast) busyToast.remove();
+    if (included) {
+      const parts = [];
+      if (data.addedCount) parts.push(`${data.addedCount} added`);
+      if (data.updatedCount) parts.push(`${data.updatedCount} labeled`);
+      if (data.skippedCount) parts.push(`${data.skippedCount} already in portal`);
+      showToast(
+        data.totalFound === 0
+          ? `No videos found in "${folderName}"${subNote}`
+          : `"${folderName}": ${parts.join(", ") || `${data.totalFound} processed`}`,
+        data.totalFound === 0 ? "info" : "success",
+        4000
+      );
+    } else {
+      showToast(
+        `Removed ${data.removedCount || 0} video(s) from Portal (kept in Drive)`,
+        "success",
+        3500
+      );
+    }
+
+    await refreshVideosQuiet();
+    updateDriveFolderActionsBar();
+    await loadDriveBrowser(true);
+  } catch (err) {
+    if (busyToast) busyToast.remove();
+    showToast(err.message || "Folder update failed", "error");
+  } finally {
+    if (addBtn) addBtn.disabled = false;
+    if (remBtn) remBtn.disabled = false;
+  }
+}
+
+document.getElementById("drive-folder-add-btn")?.addEventListener("click", () => curateEntireDriveFolder(true));
+document.getElementById("drive-folder-remove-btn")?.addEventListener("click", () => curateEntireDriveFolder(false));
 document.getElementById("drive-search-btn")?.addEventListener("click", () => loadDriveBrowser(true));
 document.getElementById("drive-refresh-btn")?.addEventListener("click", () => {
   driveChildrenCache.clear();

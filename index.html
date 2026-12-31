@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=9" />
+  <link rel="stylesheet" href="style.css?v=12" />
   <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" defer></script>
 </head>
 <body class="theme-dark">
@@ -349,6 +349,23 @@
                   <input type="text" id="drive-search-input" class="st-input" placeholder="Search videos in Drive..." />
                   <button id="drive-search-btn" class="st-btn st-btn-primary st-btn-sm">Search</button>
                   <button id="drive-refresh-btn" class="st-btn st-btn-secondary st-btn-sm">Refresh</button>
+                </div>
+              </div>
+
+              <div id="drive-folder-actions-bar" class="drive-folder-actions-bar hidden">
+                <div class="drive-folder-actions-left">
+                  <span class="drive-folder-actions-title" id="drive-folder-actions-label">Folder actions:</span>
+                  <select id="drive-folder-label-select" class="minimal-select" title="Optional label to apply to all videos in this folder">
+                    <option value="">No label (Unlabeled)</option>
+                  </select>
+                  <label class="drive-subfolder-toggle" title="Also include videos inside nested subfolders">
+                    <input type="checkbox" id="drive-folder-subfolders-chk" />
+                    <span>Include subfolders</span>
+                  </label>
+                </div>
+                <div class="drive-folder-actions-right">
+                  <button id="drive-folder-add-btn" class="st-btn st-btn-primary st-btn-sm">✓ Add Folder to Portal</button>
+                  <button id="drive-folder-remove-btn" class="st-btn st-btn-warning st-btn-sm" title="Remove all videos in this folder from Portal (keeps files in Google Drive)">✕ Remove Folder</button>
                 </div>
               </div>
 
@@ -911,6 +928,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>
