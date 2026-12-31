@@ -21,6 +21,8 @@ function canEditVideo(video) {
   return Boolean(video.canEdit || (video.ownerId && video.ownerId === currentUser.userId));
 }
 let labels = []; // Streamable Labels (stored in grid_settings.sections, excluding "default")
+let userLabels = []; // Managed users' personal labels (visible to Admin)
+function getAllKnownLabels() { return [...labels, ...userLabels]; }
 let settings = {
   pageTitle: "Video Gallery",
   darkMode: true,
@@ -462,6 +464,7 @@ async function loadDashboardData() {
       labels = Array.isArray(saved.sections)
         ? saved.sections.filter((s) => s && s.id && s.id !== "default")
         : [];
+      userLabels = Array.isArray(saved.userLabels) ? saved.userLabels : [];
       settings = {
         pageTitle: saved.pageTitle || "Video Gallery",
         darkMode: saved.darkMode !== undefined ? Boolean(saved.darkMode) : true,
@@ -842,6 +845,71 @@ function renderSidebarLabels() {
 
     list.appendChild(row);
   });
+
+  // Admin: also render all managed users' personal labels in "User Labels" section
+  const userSec = document.getElementById("sidebar-user-labels-section");
+  const userListEl = document.getElementById("sidebar-user-labels-list");
+  if (userSec && userListEl) {
+    if (isAdmin && userLabels.length > 0) {
+      userSec.classList.remove("hidden");
+      userListEl.innerHTML = "";
+      userLabels.forEach((lbl) => {
+        const cnt = currentVideos.filter((v) => getVideoLabels(v).includes(lbl.id)).length;
+        const isAct = activeView === "library" && activeFilter === lbl.id;
+        const row = document.createElement("div");
+        row.className = `sidebar-label-row ${isAct ? "active" : ""}`;
+
+        const btn = document.createElement("button");
+        btn.className = `sidebar-item ${isAct ? "active" : ""}`;
+        btn.dataset.labelId = lbl.id;
+        btn.title = `${lbl.title} (by ${lbl.ownerName || lbl.ownerUsername})`;
+        btn.innerHTML = `
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor"/></svg>
+          <span class="sidebar-item-label">${escapeHtml(lbl.title)} <span style="opacity:0.65;font-size:11px;">· ${escapeHtml(lbl.ownerName || lbl.ownerUsername)}</span></span>
+          <span class="sidebar-count">${cnt}</span>
+        `;
+        btn.addEventListener("click", () => switchView("library", lbl.id));
+        row.appendChild(btn);
+
+        const moreBtn = document.createElement("button");
+        moreBtn.className = "label-more-btn";
+        moreBtn.title = "Rename or delete user label";
+        moreBtn.textContent = "⋯";
+        moreBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const choice = prompt(`User label "${lbl.title}" (${lbl.ownerName}) — type a new name or DELETE:`, lbl.title);
+          if (!choice) return;
+          if (choice.trim().toUpperCase() === "DELETE") {
+            const r = await fetch(`${API_BASE}/user/labels/${encodeURIComponent(lbl.id)}`, { method: "DELETE", headers: authHeaders() });
+            if (r.ok) {
+              userLabels = userLabels.filter((l) => l.id !== lbl.id);
+              if (activeFilter === lbl.id) activeFilter = "all";
+              renderSidebarLabels();
+              renderLibrary();
+              showToast("User label deleted", "info");
+            }
+          } else if (choice.trim() !== lbl.title) {
+            const nextName = choice.trim();
+            const r = await fetch(`${API_BASE}/user/labels/${encodeURIComponent(lbl.id)}`, {
+              method: "PUT",
+              headers: authHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({ title: nextName })
+            });
+            if (r.ok) {
+              lbl.title = nextName;
+              renderSidebarLabels();
+              renderLibrary();
+              showToast("User label renamed", "success");
+            }
+          }
+        });
+        row.appendChild(moreBtn);
+        userListEl.appendChild(row);
+      });
+    } else {
+      userSec.classList.add("hidden");
+    }
+  }
 }
 
 // Sidebar & Topbar Events
@@ -943,8 +1011,9 @@ function renderLibrary() {
     else if (activeFilter === "mine") headingEl.textContent = `My uploads (${filtered.length})`;
     else if (activeFilter === "unlabeled") headingEl.textContent = `Unlabeled videos (${filtered.length})`;
     else {
-      const lbl = labels.find((l) => l.id === activeFilter);
-      headingEl.textContent = `${lbl ? lbl.title : "Label"} (${filtered.length})`;
+      const lbl = getAllKnownLabels().find((l) => l.id === activeFilter);
+      const ownerSuffix = lbl?.ownerName ? ` (${lbl.ownerName})` : "";
+      headingEl.textContent = `${lbl ? lbl.title + ownerSuffix : "Label"} (${filtered.length})`;
     }
   }
 
@@ -1037,7 +1106,12 @@ function createStreamableVideoCard(video) {
   const soloUrl = getSoloWatchUrl(video);
   const shortDisplay = soloUrl.replace(/^https?:\/\//, "");
   const vLabels = getVideoLabels(video);
-  const labelNames = vLabels.map((id) => labels.find((l) => l.id === id)?.title).filter(Boolean);
+  const allKnown = getAllKnownLabels();
+  const labelNames = vLabels.map((id) => {
+    const found = allKnown.find((l) => l.id === id);
+    if (!found) return null;
+    return isAdmin && found.ownerName ? `${found.title} (${found.ownerName})` : found.title;
+  }).filter(Boolean);
   const labelText = labelNames.length > 0 ? labelNames.join(", ") : "None";
 
   const vis = video.privacy?.visibility || "unlisted";
@@ -2000,7 +2074,8 @@ function openLabelsModal(videoIds, currentLabelIds) {
     const q = searchInput.value.toLowerCase().trim();
     const listEl = document.getElementById("labels-modal-list");
     listEl.innerHTML = "";
-    const filtered = labels.filter((l) => !q || l.title.toLowerCase().includes(q));
+    const pool = isAdminUser() ? getAllKnownLabels() : labels;
+    const filtered = pool.filter((l) => !q || l.title.toLowerCase().includes(q) || (l.ownerName || "").toLowerCase().includes(q));
     if (filtered.length === 0) {
       listEl.innerHTML = `<p class="muted-label" style="padding:8px;">No labels found. Create one using "+" in the sidebar.</p>`;
       return;
@@ -2008,7 +2083,8 @@ function openLabelsModal(videoIds, currentLabelIds) {
     filtered.forEach((lbl) => {
       const row = document.createElement("label");
       row.className = "labels-check-item";
-      row.innerHTML = `<input type="checkbox" value="${lbl.id}" ${selected.has(lbl.id) ? "checked" : ""} /> <span>${escapeHtml(lbl.title)}</span>`;
+      const suffix = isAdminUser() && lbl.ownerName ? ` <span class="muted-label">(${escapeHtml(lbl.ownerName)})</span>` : "";
+      row.innerHTML = `<input type="checkbox" value="${lbl.id}" ${selected.has(lbl.id) ? "checked" : ""} /> <span>${escapeHtml(lbl.title)}${suffix}</span>`;
       row.querySelector("input").addEventListener("change", (e) => {
         if (e.target.checked) selected.add(lbl.id);
         else selected.delete(lbl.id);

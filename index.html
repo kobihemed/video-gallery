@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=7" />
+  <link rel="stylesheet" href="style.css?v=8" />
   <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" defer></script>
 </head>
 <body class="theme-dark">
@@ -208,6 +208,14 @@
             <button id="create-label-btn" class="sidebar-add-btn hidden" title="Create new label">+</button>
           </div>
           <div id="sidebar-labels-list" class="sidebar-labels-list"></div>
+
+          <!-- Admin-Only: Managed Users' Personal Labels -->
+          <div id="sidebar-user-labels-section" class="hidden">
+            <div class="sidebar-section-header">
+              <span>User Labels</span>
+            </div>
+            <div id="sidebar-user-labels-list" class="sidebar-labels-list"></div>
+          </div>
 
           <!-- Admin Drive & Collections Shortcuts -->
           <div id="sidebar-drive-section" class="hidden">
@@ -901,6 +909,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
