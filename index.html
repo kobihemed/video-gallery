@@ -3,61 +3,43 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Studio Portal</title>
+  <title>Video Portal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
+  <!-- Pure JS MP3 encoder for client-side Audio-Only MP3 extraction -->
+  <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" defer></script>
 </head>
 <body>
 
-  <!-- ================= CLEAN EMBED MODE (?embed=CODE) ================= -->
+  <!-- ================= 1. CLEAN EMBED MODE (?embed=CODE) ================= -->
   <div id="embed-view" class="embed-view hidden">
-    <video id="embed-video" controls playsinline class="hidden"></video>
+    <video id="embed-video" controls playsinline crossorigin="anonymous" class="hidden"></video>
     <iframe id="embed-iframe" class="hidden" frameborder="0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
     <div id="embed-error" class="embed-error hidden">Video not found</div>
   </div>
 
-  <!-- ================= STREAMABLE-STYLE WATCH PAGE (?v=CODE) ================= -->
+  <!-- ================= 2. CLEAN SOLO WATCH PAGE (?v=CODE) — ONLY THIS VIDEO ================= -->
   <div id="watch-view" class="watch-view hidden">
-    <header class="topbar">
-      <div class="topbar-inner">
-        <div class="brand-group" id="watch-brand-btn" title="Back to Gallery">
-          <div class="brand-mark">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
-          </div>
-          <span class="brand-title" id="watch-brand-title">Video Gallery</span>
-        </div>
-        <div class="topbar-actions">
-          <button id="watch-back-btn" class="btn btn-ghost">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-            All Videos
-          </button>
-        </div>
-      </div>
-    </header>
-
-    <main class="watch-main">
-      <div class="watch-stage-card">
-        <div class="watch-player-frame">
-          <video id="watch-player" controls playsinline class="hidden"></video>
+    <main class="solo-watch-shell">
+      <div class="solo-player-card">
+        <div class="solo-player-stage">
+          <video id="watch-player" controls playsinline crossorigin="anonymous" class="hidden"></video>
           <iframe id="watch-iframe" class="hidden" frameborder="0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
+          <div id="watch-not-found" class="solo-not-found hidden">This video could not be found.</div>
         </div>
 
-        <div class="watch-info-bar">
-          <div class="watch-title-col">
-            <div class="watch-badges-row">
-              <span id="watch-section-badge" class="pill-badge">Project</span>
-              <span id="watch-source-badge" class="source-pill">MP4</span>
-              <span id="watch-meta-text" class="meta-muted"></span>
-            </div>
-            <h1 id="watch-title" class="watch-title">Loading video...</h1>
-            <p id="watch-description" class="watch-description hidden"></p>
+        <div class="solo-info-bar">
+          <div class="solo-title-block">
+            <h1 id="watch-title" class="solo-title">Loading video...</h1>
+            <div id="watch-meta-text" class="solo-meta"></div>
+            <p id="watch-description" class="solo-description hidden"></p>
           </div>
 
-          <div class="watch-actions-col">
-            <div class="player-mini-controls" id="watch-html5-controls">
-              <select id="watch-speed-select" class="compact-select" title="Playback Speed">
+          <div class="solo-controls-block">
+            <div class="solo-playback-row" id="watch-html5-controls">
+              <select id="watch-speed-select" class="st-select st-select-sm" title="Playback Speed">
                 <option value="0.5">0.5x</option>
                 <option value="0.75">0.75x</option>
                 <option value="1" selected>1x</option>
@@ -65,460 +47,485 @@
                 <option value="1.5">1.5x</option>
                 <option value="2">2x</option>
               </select>
-              <button id="watch-loop-btn" class="btn btn-ghost btn-sm" title="Loop Video">Loop</button>
-              <button id="watch-pip-btn" class="btn btn-ghost btn-sm" title="Picture-in-Picture">PiP</button>
-              <a id="watch-download-btn" class="btn btn-ghost btn-sm hidden" download>Download</a>
+              <button id="watch-loop-btn" class="st-btn st-btn-ghost st-btn-sm" title="Loop">Loop</button>
+              <button id="watch-pip-btn" class="st-btn st-btn-ghost st-btn-sm" title="Picture-in-Picture">PiP</button>
             </div>
-            <div class="share-actions-row">
-              <button id="watch-copy-link-btn" class="btn btn-primary">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+
+            <div class="solo-action-row">
+              <button id="watch-download-video-btn" class="st-btn st-btn-outline st-btn-sm hidden">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Download Video
+              </button>
+              <button id="watch-download-audio-btn" class="st-btn st-btn-outline st-btn-sm hidden">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                Audio (MP3)
+              </button>
+              <button id="watch-copy-link-btn" class="st-btn st-btn-primary st-btn-sm">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                 Copy Link
               </button>
-              <button id="watch-copy-embed-btn" class="btn btn-secondary">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-                Embed
-              </button>
             </div>
           </div>
         </div>
       </div>
-
-      <section id="watch-related-section" class="watch-related hidden">
-        <h2 class="section-heading">More in this project</h2>
-        <div id="watch-related-grid" class="grid"></div>
-      </section>
     </main>
   </div>
 
-  <!-- ================= MAIN GALLERY PORTAL VIEW ================= -->
-  <div id="portal-view">
-    <header class="topbar">
-      <div class="topbar-inner">
-        <div class="brand-group" id="portal-brand">
-          <div class="brand-mark">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+  <!-- ================= 3. STREAMABLE-STYLE DASHBOARD PORTAL ================= -->
+  <div id="portal-view" class="app-shell">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Left Sidebar (Classic Streamable Layout) -->
+    <aside id="app-sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="sidebar-brand" id="portal-brand" title="Video Portal">
+          <div class="streamable-logo">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M7.5 4.8v14.4L19 12 7.5 4.8z"/></svg>
           </div>
-          <div class="brand-text">
-            <h1 id="page-title-heading">Video Gallery</h1>
-            <span id="total-videos-pill" class="count-pill">0 videos</span>
-          </div>
+          <span id="page-title-heading" class="sidebar-brand-name">Video Gallery</span>
         </div>
 
-        <div class="search-wrap">
-          <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input type="text" id="gallery-search" placeholder="Search videos, projects..." autocomplete="off" />
-          <kbd class="search-kbd">/</kbd>
-          <button id="clear-search-btn" class="icon-clear hidden" aria-label="Clear search">&times;</button>
-        </div>
-
-        <div class="topbar-actions">
-          <select id="gallery-sort-select" class="compact-select" title="Sort videos">
-            <option value="default">Featured</option>
-            <option value="newest">Newest</option>
-            <option value="plays">Most Played</option>
-            <option value="title-asc">A – Z</option>
-          </select>
-
-          <button id="toggle-collapse-btn" class="btn btn-ghost btn-icon-label" title="Expand/Collapse All Sections">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            <span id="collapse-btn-label">Collapse</span>
-          </button>
-
-          <button id="toggle-view-btn" class="btn btn-ghost btn-icon-only" title="Toggle Grid / List View" aria-label="Toggle View">
-            <svg id="view-icon-list" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-            <svg id="view-icon-grid" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-          </button>
-
-          <button id="header-upload-btn" class="btn btn-primary hidden">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            Upload
-          </button>
-
-          <button id="header-admin-btn" class="btn btn-secondary hidden">Studio</button>
-        </div>
-      </div>
-    </header>
-
-    <!-- Sticky Project Filter Pill Bar -->
-    <nav id="section-nav" class="section-nav-bar hidden">
-      <div id="section-nav-links" class="section-nav-container"></div>
-    </nav>
-
-    <main id="gallery-container" class="gallery-main">
-      <div class="skeleton-grid">
-        <div class="skeleton-card"></div>
-        <div class="skeleton-card"></div>
-        <div class="skeleton-card"></div>
-        <div class="skeleton-card"></div>
-      </div>
-    </main>
-
-    <footer class="portal-footer">
-      <span>Powered by Google Drive + Cloudflare Workers</span>
-    </footer>
-  </div>
-
-  <!-- ================= STREAMABLE-STYLE PLAYER MODAL ================= -->
-  <div id="player-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="player-modal-backdrop"></div>
-    <div class="modal-content player-modal-content">
-      <div class="player-modal-header">
-        <div class="player-header-meta">
-          <span id="player-section-badge" class="pill-badge">Project</span>
-          <h2 id="player-title"></h2>
-        </div>
-        <div class="player-header-actions">
-          <button id="prev-video-btn" class="btn btn-ghost btn-icon-only" title="Previous (Shift + Left)" aria-label="Previous Video">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
-          </button>
-          <button id="next-video-btn" class="btn btn-ghost btn-icon-only" title="Next (Shift + Right)" aria-label="Next Video">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
-          </button>
-          <button id="close-player" class="btn btn-ghost btn-icon-only" aria-label="Close">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <div class="media-stage">
-        <video id="player" controls playsinline class="hidden">Your browser does not support video.</video>
-        <iframe id="iframe-player" class="hidden" frameborder="0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
-      </div>
-
-      <div class="player-footer-bar">
-        <div class="player-meta-left">
-          <span id="player-source-badge" class="source-pill">MP4</span>
-          <span id="player-stats-text" class="meta-muted"></span>
-          <div class="player-mini-controls" id="modal-html5-controls">
-            <select id="player-speed-select" class="compact-select" title="Playback Speed">
-              <option value="0.5">0.5x</option>
-              <option value="0.75">0.75x</option>
-              <option value="1" selected>1x</option>
-              <option value="1.25">1.25x</option>
-              <option value="1.5">1.5x</option>
-              <option value="2">2x</option>
-            </select>
-            <button id="player-loop-btn" class="btn btn-ghost btn-sm" title="Toggle Loop">Loop</button>
-            <button id="player-pip-btn" class="btn btn-ghost btn-sm" title="Picture-in-Picture">PiP</button>
-            <a id="player-download-btn" class="btn btn-ghost btn-sm hidden" download>Download</a>
-          </div>
-        </div>
-
-        <div class="share-actions-row">
-          <button id="player-copy-link-btn" class="btn btn-primary btn-sm">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-            Copy Link
-          </button>
-          <button id="player-copy-embed-btn" class="btn btn-secondary btn-sm">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-            Embed
-          </button>
-          <a id="player-watch-page-btn" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">Open Page ↗</a>
-        </div>
-      </div>
-
-      <p id="player-description" class="player-description hidden"></p>
-    </div>
-  </div>
-
-  <!-- ================= STUDIO ADMIN MODAL ================= -->
-  <div id="admin-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="admin-modal-backdrop"></div>
-    <div class="modal-content admin-content">
-      <div class="admin-topbar">
-        <div class="admin-brand">
-          <div class="brand-mark small">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
-          </div>
-          <div>
-            <h2>Video Studio Admin</h2>
-            <span class="meta-muted" id="admin-subtitle">Manage Google Drive uploads, projects & portal design</span>
-          </div>
-        </div>
-        <button id="close-admin" class="btn btn-ghost btn-icon-only" aria-label="Close">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        <button id="sidebar-upload-btn" class="st-btn st-btn-primary sidebar-upload-btn hidden">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          Upload Video
         </button>
       </div>
 
-      <!-- Login Form -->
-      <form id="login-form" class="login-card">
-        <h3>Admin Authentication</h3>
-        <p class="meta-muted">Enter your studio password to upload videos, sync Google Drive, and customize the portal.</p>
-        <input type="password" id="admin-password" placeholder="Studio Password" autocomplete="current-password" required />
-        <button type="submit" class="btn btn-primary">Sign In to Studio</button>
-        <p id="login-error" class="error"></p>
-      </form>
-
-      <!-- Tabbed Admin Dashboard -->
-      <div id="admin-dashboard" class="hidden">
-        <div class="admin-tabs" role="tablist">
-          <button class="admin-tab active" data-tab="upload">Upload & Drive</button>
-          <button class="admin-tab" data-tab="library">Library</button>
-          <button class="admin-tab" data-tab="sections">Projects</button>
-          <button class="admin-tab" data-tab="appearance">Appearance</button>
-          <button class="admin-tab" data-tab="analytics">Analytics</button>
+      <nav class="sidebar-nav">
+        <div class="nav-group">
+          <button class="nav-item active" id="nav-all-videos" data-view="library" data-list="all">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <span class="nav-label">All Videos</span>
+            <span class="nav-count" id="nav-count-all">0</span>
+          </button>
         </div>
 
-        <!-- TAB 1: UPLOAD & GOOGLE DRIVE -->
-        <div class="admin-tab-panel active" id="tab-panel-upload">
-          <div class="studio-card">
-            <div class="studio-card-head">
-              <div>
-                <h3>Upload MP4 to Google Drive</h3>
-                <p class="meta-muted">Drag & drop edited MP4 files. Uploads straight to your Drive folder with instant share & embed links.</p>
-              </div>
-              <span id="drive-status-pill" class="status-pill status-checking">Checking Drive...</span>
-            </div>
+        <!-- Curated Lists / Categories -->
+        <div class="nav-group">
+          <div class="nav-group-header">
+            <span>LISTS</span>
+            <button id="sidebar-new-list-btn" class="nav-add-btn hidden" title="Create New List">+ New</button>
+          </div>
+          <div id="sidebar-lists-container" class="nav-list-items"></div>
+        </div>
 
-            <div class="upload-meta-row">
-              <div class="field-group">
-                <label for="upload-section-select">Target Project / Folder</label>
-                <select id="upload-section-select"></select>
-              </div>
-              <div class="field-group">
-                <label for="upload-title-input">Custom Title (optional for single file)</label>
-                <input type="text" id="upload-title-input" placeholder="Defaults to filename" />
-              </div>
-            </div>
+        <!-- Admin-Only Google Drive & Studio Section -->
+        <div id="sidebar-admin-group" class="nav-group hidden">
+          <div class="nav-group-header">
+            <span>GOOGLE DRIVE</span>
+          </div>
+          <button class="nav-item" id="nav-drive-browser" data-view="drive">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+            <span class="nav-label">My Google Drive</span>
+          </button>
+          <a class="nav-item" id="nav-open-drive-folder" href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <span class="nav-label">Upload Folder ↗</span>
+          </a>
+        </div>
 
-            <div class="field-group" style="margin-bottom: 12px;">
-              <label for="upload-desc-input">Description (optional)</label>
-              <input type="text" id="upload-desc-input" placeholder="Short project note shown on the watch page..." />
-            </div>
+        <div id="sidebar-studio-group" class="nav-group hidden">
+          <div class="nav-group-header">
+            <span>STUDIO</span>
+          </div>
+          <button class="nav-item" id="nav-add-url">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span class="nav-label">Add by URL</span>
+          </button>
+          <button class="nav-item" id="nav-analytics" data-view="analytics">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span class="nav-label">Analytics</span>
+          </button>
+          <button class="nav-item" id="nav-settings" data-view="settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="nav-label">Settings</span>
+          </button>
+        </div>
+      </nav>
 
-            <div id="upload-dropzone" class="upload-dropzone">
-              <input type="file" id="upload-file-input" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" multiple class="hidden" />
-              <div class="dropzone-icon">
-                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              </div>
-              <p class="dropzone-title">Drop MP4 videos here or <span class="link-accent">browse files</span></p>
-              <p class="dropzone-hint">Supports resumable chunked uploads (any file size) + auto thumbnail & duration extraction</p>
-            </div>
+      <!-- Sidebar Footer: Drive Storage Meter (Admin) -->
+      <div id="sidebar-footer" class="sidebar-footer hidden">
+        <div class="storage-card">
+          <div class="storage-row">
+            <span class="storage-title">Google Drive</span>
+            <span id="sidebar-drive-status-dot" class="status-dot"></span>
+          </div>
+          <div class="storage-bar-track"><div id="sidebar-storage-fill" class="storage-bar-fill"></div></div>
+          <div id="sidebar-storage-text" class="storage-sub">Checking storage...</div>
+          <div id="sidebar-folder-note" class="storage-folder-note"></div>
+        </div>
+        <button id="sidebar-logout-btn" class="st-btn st-btn-ghost st-btn-sm" style="width:100%;margin-top:8px;">Sign Out</button>
+      </div>
+    </aside>
 
-            <div id="upload-queue" class="upload-queue hidden"></div>
+    <!-- Right Main Workspace -->
+    <div class="workspace">
+      <header class="workspace-header">
+        <div class="workspace-header-left">
+          <button id="mobile-menu-btn" class="st-btn st-btn-ghost st-btn-icon mobile-only" aria-label="Menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <h1 id="workspace-title" class="workspace-title">All Videos</h1>
+          <span id="workspace-count-badge" class="workspace-badge">0</span>
+        </div>
+
+        <div class="workspace-header-right" id="library-toolbar-controls">
+          <div class="search-box">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="text" id="gallery-search" placeholder="Search videos..." autocomplete="off" />
+            <button id="clear-search-btn" class="clear-x hidden" aria-label="Clear">&times;</button>
           </div>
 
-          <div class="studio-card">
-            <div class="studio-card-head">
-              <div>
-                <h3>Google Drive Auto-Sync</h3>
-                <p class="meta-muted">Each subfolder inside your Root Folder becomes a Project section automatically.</p>
-              </div>
-              <button id="refresh-drive-status-btn" class="btn btn-ghost btn-sm">Refresh Status</button>
-            </div>
+          <select id="gallery-sort-select" class="st-select" title="Sort">
+            <option value="default">Featured</option>
+            <option value="newest">Newest</option>
+            <option value="plays">Most Views</option>
+            <option value="title-asc">A – Z</option>
+          </select>
 
-            <div id="drive-account-box" class="drive-account-box hidden"></div>
+          <button id="toggle-view-btn" class="st-btn st-btn-outline st-btn-icon" title="Grid / List View">
+            <svg id="view-icon-list" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <svg id="view-icon-grid" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          </button>
+        </div>
+      </header>
 
-            <div class="inline-form" style="margin-top: 12px;">
-              <input type="text" id="drive-root-folder-input" placeholder="Google Drive Root Folder ID (from Drive URL: /folders/<FOLDER_ID>)" />
-              <button id="sync-drive-btn" class="btn btn-primary">Sync from Drive</button>
+      <!-- MAIN PANEL A: VIDEO LIBRARY -->
+      <main id="panel-library" class="workspace-body">
+        <!-- Streamable-Style Inline Dropzone (Admin Only) -->
+        <div id="inline-upload-banner" class="upload-banner hidden">
+          <input type="file" id="upload-file-input" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" multiple class="hidden" />
+          <div class="upload-banner-inner" id="upload-dropzone">
+            <div class="upload-banner-icon">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             </div>
+            <div class="upload-banner-text">
+              <strong>Drop MP4 videos here to upload to Google Drive</strong>
+              <span id="upload-destination-label">Saved in Google Drive → Video Portal</span>
+            </div>
+            <div class="upload-banner-controls" onclick="event.stopPropagation()">
+              <select id="upload-section-select" class="st-select st-select-sm" title="Add to List"></select>
+              <button type="button" id="browse-upload-btn" class="st-btn st-btn-primary st-btn-sm">Select MP4</button>
+            </div>
+          </div>
+          <div id="upload-queue" class="upload-queue hidden"></div>
+        </div>
 
-            <div class="sync-options-row">
-              <label class="checkbox-label">
-                <input type="checkbox" id="drive-prune-checkbox" />
-                Remove synced videos that were deleted from Drive
-              </label>
-              <span id="drive-sync-result" class="meta-muted"></span>
+        <!-- Video Grid -->
+        <div id="gallery-container">
+          <div class="skeleton-grid">
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+          </div>
+        </div>
+      </main>
+
+      <!-- MAIN PANEL B: FULL GOOGLE DRIVE BROWSER & LIST CURATOR (Admin Only) -->
+      <section id="panel-drive" class="workspace-body hidden">
+        <div class="drive-browser-toolbar">
+          <div class="drive-toolbar-left">
+            <div class="search-box" style="min-width:240px;">
+              <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="text" id="drive-search-input" placeholder="Search all videos in your Google Drive..." />
             </div>
+            <select id="drive-folder-filter" class="st-select">
+              <option value="">All Google Drive Folders</option>
+            </select>
+            <button id="drive-search-btn" class="st-btn st-btn-primary">Search Drive</button>
+            <button id="drive-refresh-btn" class="st-btn st-btn-outline">Refresh</button>
+          </div>
+          <div class="drive-toolbar-right">
+            <a id="drive-open-root-btn" class="st-btn st-btn-outline st-btn-sm" href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener">Open Upload Folder in Drive ↗</a>
           </div>
         </div>
 
-        <!-- TAB 2: LIBRARY MANAGER -->
-        <div class="admin-tab-panel" id="tab-panel-library">
-          <div class="studio-card">
-            <h3 id="form-heading">Add Video by URL (Drive, YouTube, Streamable, MP4)</h3>
-            <form id="video-form" class="studio-form">
-              <input type="hidden" id="video-id" />
-              <div class="two-col-grid">
-                <input type="text" id="video-title" placeholder="Video Title" required />
-                <select id="video-section-select"></select>
-              </div>
+        <div class="drive-helper-strip">
+          <span>Check the lists under any video from your Google Drive to publish it into your portal — uncheck all lists to hide it (files in Drive are never deleted).</span>
+        </div>
 
-              <div class="inline-form">
-                <input type="text" id="video-url" placeholder="Google Drive link, YouTube URL, Streamable URL, or Direct MP4" required />
-                <button type="button" id="auto-fetch-thumb-btn" class="btn btn-secondary">Auto Thumb</button>
-              </div>
+        <div id="drive-videos-grid" class="drive-grid"></div>
+        <div id="drive-load-more-wrap" class="load-more-wrap hidden">
+          <button id="drive-load-more-btn" class="st-btn st-btn-outline">Load More Drive Videos</button>
+        </div>
+      </section>
 
-              <div class="two-col-grid">
-                <input type="url" id="video-thumb" placeholder="Custom Thumbnail URL (optional — auto for Drive & YouTube)" />
-                <input type="text" id="video-duration" placeholder="Duration (e.g. 03:45)" />
-              </div>
-
-              <input type="text" id="video-description" placeholder="Short description (optional)" />
-
-              <div class="form-actions">
-                <button type="submit" id="save-video-btn" class="btn btn-primary">Save Video</button>
-                <button type="button" id="cancel-edit-btn" class="btn btn-ghost hidden">Cancel Edit</button>
-              </div>
-            </form>
+      <!-- MAIN PANEL C: ANALYTICS (Admin Only) -->
+      <section id="panel-analytics" class="workspace-body hidden">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Published Videos</span>
+            <strong class="kpi-value" id="stat-total-videos">0</strong>
           </div>
-
-          <div class="studio-card">
-            <div class="admin-filter-bar">
-              <input type="text" id="admin-search-input" placeholder="Search library..." />
-              <select id="admin-sort-select">
-                <option value="default">Sort: Manual Order</option>
-                <option value="title-asc">Sort: A – Z</option>
-                <option value="title-desc">Sort: Z – A</option>
-                <option value="plays-desc">Sort: Most Played</option>
-              </select>
-            </div>
-
-            <div class="bulk-actions-bar">
-              <label class="checkbox-label"><input type="checkbox" id="select-all-videos" /> Select All</label>
-              <span class="meta-muted">Move selected to:</span>
-              <select id="bulk-move-section-select"></select>
-              <button id="apply-bulk-move-btn" class="btn btn-secondary btn-sm">Move</button>
-            </div>
-
-            <div id="admin-section-accordions"></div>
+          <div class="kpi-card">
+            <span class="kpi-label">Custom Lists</span>
+            <strong class="kpi-value" id="stat-total-sections">0</strong>
+          </div>
+          <div class="kpi-card accent">
+            <span class="kpi-label">Total Video Views</span>
+            <strong class="kpi-value" id="stat-total-plays">0</strong>
           </div>
         </div>
 
-        <!-- TAB 3: PROJECTS / SECTIONS -->
-        <div class="admin-tab-panel" id="tab-panel-sections">
-          <div class="studio-card">
-            <h3>Manage Projects & Sections</h3>
-            <p class="meta-muted">Organize your videos into projects. When uploading to a project, a matching Google Drive subfolder is created automatically.</p>
-            <form id="add-section-form" class="inline-form" style="margin-top: 12px;">
-              <input type="text" id="new-section-title" placeholder="New project / section name..." required />
-              <button type="submit" class="btn btn-primary">Add Project</button>
-            </form>
-            <ul id="admin-section-list" class="admin-list"></ul>
+        <div class="st-card" style="margin-top:18px;">
+          <div class="st-card-head">
+            <h3>Views by Video</h3>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input type="text" id="analytics-search-input" placeholder="Filter videos..." class="st-input-sm" />
+              <button id="refresh-analytics-btn" class="st-btn st-btn-outline st-btn-sm">Refresh</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="st-table">
+              <thead>
+                <tr>
+                  <th>Video</th>
+                  <th>Lists</th>
+                  <th>Source</th>
+                  <th style="text-align:right;">Views</th>
+                </tr>
+              </thead>
+              <tbody id="analytics-table-body"></tbody>
+            </table>
           </div>
         </div>
+      </section>
 
-        <!-- TAB 4: APPEARANCE & BACKUP -->
-        <div class="admin-tab-panel" id="tab-panel-appearance">
-          <div class="studio-card">
-            <h3>Branding & Theme Presets</h3>
-            <div class="field-group" style="margin-bottom: 14px;">
+      <!-- MAIN PANEL D: SETTINGS & APPEARANCE (Admin Only) -->
+      <section id="panel-settings" class="workspace-body hidden">
+        <div class="settings-layout">
+          <div class="st-card">
+            <h3>Portal Branding & Theme</h3>
+            <p class="muted-sub">Customize your portal title, theme mode, and grid layout.</p>
+
+            <div class="field-row" style="margin-top:14px;">
               <label for="setting-page-title">Portal Title</label>
-              <input type="text" id="setting-page-title" value="Video Gallery" placeholder="Enter Portal Title" />
+              <input type="text" id="setting-page-title" value="Video Gallery" />
             </div>
 
-            <div class="preset-row">
-              <button type="button" class="preset-chip" data-preset="midnight">Midnight Studio</button>
-              <button type="button" class="preset-chip" data-preset="ocean">Deep Ocean</button>
-              <button type="button" class="preset-chip" data-preset="cinema">Warm Cinema</button>
-              <button type="button" class="preset-chip" data-preset="light">Clean Light</button>
-            </div>
-
-            <div id="grid-settings-form" class="settings-grid" style="margin-top: 16px;">
-              <div class="setting-group">
-                <label for="setting-columns">Columns per Row</label>
-                <input type="number" id="setting-columns" min="1" max="6" value="4" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-gap">Grid Gap (px)</label>
-                <input type="number" id="setting-gap" min="8" max="48" value="20" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-cell-height">Thumbnail Ratio</label>
-                <select id="setting-cell-height">
-                  <option value="auto">Auto (16:9 HD)</option>
-                  <option value="160px">Compact 160px</option>
-                  <option value="200px">Medium 200px</option>
-                  <option value="240px">Large 240px</option>
-                </select>
-              </div>
-              <div class="setting-group">
-                <label for="setting-padding">Card Padding (px)</label>
-                <input type="number" id="setting-padding" min="0" max="24" value="0" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-page-bg">Page Background</label>
-                <input type="color" id="setting-page-bg" value="#0b0d12" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-header-color">Header / Text Color</label>
-                <input type="color" id="setting-header-color" value="#f3f4f6" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-bg-color">Card Surface</label>
-                <input type="color" id="setting-bg-color" value="#131720" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-card-text-color">Card Text</label>
-                <input type="color" id="setting-card-text-color" value="#f3f4f6" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-accent-color">Accent Color</label>
-                <input type="color" id="setting-accent-color" value="#3b82f6" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-border-width">Card Border (px)</label>
-                <input type="number" id="setting-border-width" min="0" max="4" value="1" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-border-color">Card Border Color</label>
-                <input type="color" id="setting-border-color" value="#232938" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-badge-bg">Duration Badge BG</label>
-                <input type="color" id="setting-badge-bg" value="#090b10" />
-              </div>
-              <div class="setting-group">
-                <label for="setting-badge-text">Duration Badge Text</label>
-                <input type="color" id="setting-badge-text" value="#ffffff" />
+            <div class="field-row" style="margin-top:14px;">
+              <label>Theme Preset</label>
+              <div class="preset-row">
+                <button type="button" class="preset-chip" data-preset="streamable">Streamable Light (Default)</button>
+                <button type="button" class="preset-chip" data-preset="streamableDark">Streamable Dark</button>
               </div>
             </div>
 
-            <div class="form-actions" style="margin-top: 18px;">
-              <button id="save-grid-settings-btn" class="btn btn-primary">Save Appearance</button>
-              <button id="reset-design-btn" class="btn btn-danger">Reset Defaults</button>
-              <button id="export-json-btn" class="btn btn-secondary">Backup JSON</button>
-              <button id="import-json-btn" class="btn btn-secondary">Restore JSON</button>
+            <div class="settings-mini-grid" style="margin-top:14px;">
+              <div class="field-row">
+                <label for="setting-columns">Cards per Row</label>
+                <input type="number" id="setting-columns" min="2" max="5" value="3" />
+              </div>
+              <div class="field-row">
+                <label for="setting-accent-color">Brand Accent</label>
+                <input type="color" id="setting-accent-color" value="#0f90fa" />
+              </div>
+            </div>
+
+            <div class="btn-row" style="margin-top:18px;">
+              <button id="save-grid-settings-btn" class="st-btn st-btn-primary">Save Settings</button>
+              <button id="reset-design-btn" class="st-btn st-btn-outline">Reset Streamable Default</button>
+            </div>
+          </div>
+
+          <div class="st-card">
+            <h3>Google Drive Upload Folder & Backup</h3>
+            <p class="muted-sub">New MP4 uploads from the portal are saved inside this Drive folder.</p>
+
+            <div class="field-row" style="margin-top:14px;">
+              <label for="drive-root-folder-input">Default Upload Root Folder ID</label>
+              <input type="text" id="drive-root-folder-input" placeholder="Google Drive Folder ID" />
+            </div>
+
+            <div class="btn-row" style="margin-top:14px;">
+              <button id="sync-drive-btn" class="st-btn st-btn-outline">Auto-Sync Upload Folder</button>
+              <button id="export-json-btn" class="st-btn st-btn-outline">Backup JSON</button>
+              <button id="import-json-btn" class="st-btn st-btn-outline">Restore JSON</button>
               <input type="file" id="import-file-input" accept=".json" class="hidden" />
             </div>
+            <p id="drive-sync-result" class="muted-sub" style="margin-top:10px;"></p>
           </div>
         </div>
+      </section>
+    </div>
+  </div>
 
-        <!-- TAB 5: ANALYTICS -->
-        <div class="admin-tab-panel" id="tab-panel-analytics">
-          <div class="stats-cards-grid">
-            <div class="stat-card">
-              <span class="stat-number" id="stat-total-videos">0</span>
-              <span class="stat-label">Total Videos</span>
-            </div>
-            <div class="stat-card">
-              <span class="stat-number" id="stat-total-sections">0</span>
-              <span class="stat-label">Projects</span>
-            </div>
-            <div class="stat-card highlight">
-              <span class="stat-number" id="stat-total-plays">0</span>
-              <span class="stat-label">Total Plays</span>
-            </div>
-          </div>
+  <!-- ================= MODAL: IN-PORTAL VIDEO PLAYER ================= -->
+  <div id="player-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="player-modal-backdrop"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          <h2 id="player-title"></h2>
+          <span id="player-stats-text" class="muted-sub"></span>
+        </div>
+        <div class="modal-head-actions">
+          <button id="prev-video-btn" class="st-btn st-btn-ghost st-btn-icon" title="Previous">‹</button>
+          <button id="next-video-btn" class="st-btn st-btn-ghost st-btn-icon" title="Next">›</button>
+          <button id="close-player" class="st-btn st-btn-ghost st-btn-icon" aria-label="Close">&times;</button>
+        </div>
+      </div>
 
-          <div class="studio-card" style="margin-top: 16px;">
-            <div class="studio-card-head">
-              <h3>Plays Per Video</h3>
-              <button id="refresh-analytics-btn" class="btn btn-ghost btn-sm">Refresh</button>
-            </div>
-            <input type="text" id="analytics-search-input" placeholder="Filter videos..." style="margin: 10px 0;" />
-            <div class="table-wrap">
-              <table class="analytics-table">
-                <thead>
-                  <tr>
-                    <th>Video</th>
-                    <th>Project</th>
-                    <th>Source</th>
-                    <th style="text-align: right;">Plays</th>
-                  </tr>
-                </thead>
-                <tbody id="analytics-table-body"></tbody>
-              </table>
-            </div>
-          </div>
+      <div class="modal-stage">
+        <video id="player" controls playsinline crossorigin="anonymous" class="hidden"></video>
+        <iframe id="iframe-player" class="hidden" frameborder="0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
+      </div>
+
+      <div class="modal-player-footer">
+        <div class="solo-playback-row" id="modal-html5-controls">
+          <select id="player-speed-select" class="st-select st-select-sm">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2x</option>
+          </select>
+          <button id="player-loop-btn" class="st-btn st-btn-ghost st-btn-sm">Loop</button>
+          <button id="player-pip-btn" class="st-btn st-btn-ghost st-btn-sm">PiP</button>
         </div>
 
+        <div class="solo-action-row">
+          <button id="player-download-video-btn" class="st-btn st-btn-outline st-btn-sm hidden">Download MP4</button>
+          <button id="player-download-audio-btn" class="st-btn st-btn-outline st-btn-sm hidden">Audio (MP3)</button>
+          <button id="player-copy-link-btn" class="st-btn st-btn-primary st-btn-sm">Copy Solo Link</button>
+          <button id="player-copy-embed-btn" class="st-btn st-btn-outline st-btn-sm">Embed</button>
+          <a id="player-watch-page-btn" class="st-btn st-btn-ghost st-btn-sm" target="_blank" rel="noopener">Solo Page ↗</a>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- Toast Notifications -->
+  <!-- ================= MODAL: SET CUSTOM THUMBNAIL ================= -->
+  <div id="thumb-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="thumb-modal-backdrop"></div>
+    <div class="modal-dialog modal-md">
+      <div class="modal-head">
+        <h2>Set Video Thumbnail</h2>
+        <button id="close-thumb-modal" class="st-btn st-btn-ghost st-btn-icon">&times;</button>
+      </div>
+
+      <p id="thumb-modal-video-name" class="muted-sub" style="margin:0 0 12px;"></p>
+
+      <div class="seg-tabs">
+        <button class="seg-tab active" data-thumb-tab="upload">Upload Image</button>
+        <button class="seg-tab" data-thumb-tab="frame" id="thumb-tab-frame-btn">Pick Video Frame</button>
+        <button class="seg-tab" data-thumb-tab="url">Image URL</button>
+      </div>
+
+      <!-- Tab 1: Upload Image -->
+      <div class="thumb-tab-pane active" id="thumb-pane-upload">
+        <div id="thumb-dropzone" class="mini-dropzone">
+          <input type="file" id="thumb-file-input" accept="image/jpeg,image/png,image/webp" class="hidden" />
+          <p><strong>Click or drop JPG / PNG / WebP image</strong></p>
+          <span class="muted-sub">Automatically optimized to 16:9 HD</span>
+        </div>
+      </div>
+
+      <!-- Tab 2: Pick Frame from Video -->
+      <div class="thumb-tab-pane" id="thumb-pane-frame">
+        <div class="frame-picker-box">
+          <video id="thumb-frame-video" controls muted playsinline crossorigin="anonymous"></video>
+          <button type="button" id="capture-frame-btn" class="st-btn st-btn-outline" style="margin-top:10px;width:100%;">Capture Current Frame</button>
+        </div>
+      </div>
+
+      <!-- Tab 3: Image URL -->
+      <div class="thumb-tab-pane" id="thumb-pane-url">
+        <div class="field-row">
+          <label for="thumb-url-input">Image URL</label>
+          <input type="url" id="thumb-url-input" placeholder="https://..." />
+        </div>
+      </div>
+
+      <div id="thumb-preview-wrap" class="thumb-preview-wrap hidden">
+        <span class="muted-sub">Preview</span>
+        <img id="thumb-preview-img" alt="Thumbnail preview" />
+      </div>
+
+      <div class="modal-footer-actions">
+        <button type="button" id="reset-thumb-btn" class="st-btn st-btn-ghost">Reset Auto Thumbnail</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="cancel-thumb-btn" class="st-btn st-btn-outline">Cancel</button>
+          <button type="button" id="save-thumb-btn" class="st-btn st-btn-primary">Save Thumbnail</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: ADD / EDIT VIDEO & ASSIGN LISTS ================= -->
+  <div id="video-edit-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="video-edit-backdrop"></div>
+    <div class="modal-dialog modal-md">
+      <div class="modal-head">
+        <h2 id="video-edit-heading">Add Video by URL</h2>
+        <button id="close-video-edit" class="st-btn st-btn-ghost st-btn-icon">&times;</button>
+      </div>
+
+      <form id="video-form" class="st-form">
+        <input type="hidden" id="video-id" />
+        <div class="field-row">
+          <label for="video-title">Video Title</label>
+          <input type="text" id="video-title" placeholder="My Project Video" required />
+        </div>
+
+        <div class="field-row">
+          <label for="video-url">Video URL (Google Drive, Direct MP4, YouTube, Streamable)</label>
+          <input type="text" id="video-url" placeholder="https://drive.google.com/file/d/... or MP4 URL" required />
+        </div>
+
+        <div class="two-col">
+          <div class="field-row">
+            <label for="video-duration">Duration</label>
+            <input type="text" id="video-duration" placeholder="02:35" />
+          </div>
+          <div class="field-row">
+            <label for="video-thumb">Thumbnail URL (optional)</label>
+            <input type="url" id="video-thumb" placeholder="Auto for Drive & YouTube" />
+          </div>
+        </div>
+
+        <div class="field-row">
+          <label for="video-description">Description (optional — shown on solo watch page)</label>
+          <input type="text" id="video-description" placeholder="Short note for viewers..." />
+        </div>
+
+        <div class="field-row">
+          <label>Include in Lists</label>
+          <div id="video-lists-checkboxes" class="checkbox-pills-wrap"></div>
+        </div>
+
+        <div class="modal-footer-actions">
+          <span></span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cancel-edit-btn" class="st-btn st-btn-outline">Cancel</button>
+            <button type="submit" id="save-video-btn" class="st-btn st-btn-primary">Save Video</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: ADMIN LOGIN ================= -->
+  <div id="admin-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="admin-modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-head">
+        <h2>Studio Sign In</h2>
+        <button id="close-admin" class="st-btn st-btn-ghost st-btn-icon">&times;</button>
+      </div>
+      <form id="login-form" class="st-form">
+        <p class="muted-sub" style="margin:0;">Sign in to upload MP4s, browse Google Drive, manage lists, and set thumbnails.</p>
+        <input type="password" id="admin-password" placeholder="Studio Password" autocomplete="current-password" required />
+        <button type="submit" class="st-btn st-btn-primary" style="width:100%;">Sign In</button>
+        <p id="login-error" class="error-text"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Floating Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="app.js"></script>
