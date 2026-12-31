@@ -24,7 +24,7 @@ let labels = []; // Streamable Labels (stored in grid_settings.sections, excludi
 let userLabels = []; // Managed users' personal labels (visible to Admin)
 function getAllKnownLabels() { return [...labels, ...userLabels]; }
 let settings = {
-  pageTitle: "Video Gallery",
+  pageTitle: "Kobi's Video Gallery",
   darkMode: true,
   driveRootFolderId: "",
   defaultPrivacy: { visibility: "unlisted", allowDownload: true, allowShare: true },
@@ -371,7 +371,7 @@ function applySettings() {
   if (dm1) dm1.checked = isDark;
   if (dm2) dm2.checked = isDark;
 
-  const title = settings.pageTitle || "Video Gallery";
+  const title = settings.pageTitle || "Kobi's Video Gallery";
   const heading = document.getElementById("page-title-heading");
   if (heading) heading.textContent = title;
   if (!watchCurrentVideo) document.title = title;
@@ -466,7 +466,7 @@ async function loadDashboardData() {
         : [];
       userLabels = Array.isArray(saved.userLabels) ? saved.userLabels : [];
       settings = {
-        pageTitle: saved.pageTitle || "Video Gallery",
+        pageTitle: saved.pageTitle || "Kobi's Video Gallery",
         darkMode: saved.darkMode !== undefined ? Boolean(saved.darkMode) : true,
         driveRootFolderId: saved.driveRootFolderId || "",
         defaultPrivacy: { visibility: "unlisted", allowDownload: true, allowShare: true, ...(saved.defaultPrivacy || {}) },
@@ -1155,12 +1155,15 @@ function createStreamableVideoCard(video) {
       </div>
 
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-        ${loggedIn ? `
-        <button class="card-label-pill" title="${canEdit ? "Edit labels" : "Assigned labels"}" ${canEdit ? "" : "style='cursor:default;'"}>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor"/></svg>
-          <span>${escapeHtml(labelText)}</span>
-        </button>` : ""}
-        ${ownerBadgeHtml}
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          ${loggedIn ? `
+          <button class="card-label-pill" title="${canEdit ? "Edit labels" : "Assigned labels"}" ${canEdit ? "" : "style='cursor:default;'"}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor"/></svg>
+            <span>${escapeHtml(labelText)}</span>
+          </button>` : ""}
+          ${ownerBadgeHtml}
+        </div>
+        ${canEdit ? `<button class="card-in-portal-btn" title="In Portal — click to remove from portal (keeps file in Google Drive)">✓ In Portal &times;</button>` : ""}
       </div>
 
       ${isAdmin && video.driveFileId ? `
@@ -1186,6 +1189,7 @@ function createStreamableVideoCard(video) {
             ${canUserUpload() ? `<button class="card-menu-item opt-replace">Replace video</button>` : ""}
           ` : ""}
           <button class="card-menu-item opt-dl-links">Download links</button>
+          ${canEdit ? `<button class="card-menu-item warn opt-remove-portal" title="Keep original file in Google Drive">✕ Remove from Portal</button>` : ""}
           ${canEdit ? `<button class="card-menu-item danger opt-delete">Delete</button>` : ""}
         </div>
       </div>
@@ -1290,6 +1294,8 @@ function createStreamableVideoCard(video) {
   card.querySelector(".opt-privacy")?.addEventListener("click", () => { closeAllPopovers(); openPrivacyModal(video); });
   card.querySelector(".opt-replace")?.addEventListener("click", () => { closeAllPopovers(); openReplaceModal(video); });
   card.querySelector(".opt-dl-links").addEventListener("click", () => { closeAllPopovers(); openDownloadModal(video); });
+  card.querySelector(".card-in-portal-btn")?.addEventListener("click", (e) => { e.stopPropagation(); removeFromPortal(video); });
+  card.querySelector(".opt-remove-portal")?.addEventListener("click", () => { closeAllPopovers(); removeFromPortal(video); });
   card.querySelector(".opt-delete")?.addEventListener("click", () => { closeAllPopovers(); deleteSingleVideo(video); });
 
   // Admin: Resolve and display exact Google Drive folder path + direct folder link
@@ -1374,16 +1380,35 @@ document.getElementById("bulk-share-collection-btn")?.addEventListener("click", 
   }
 });
 
+document.getElementById("bulk-remove-portal-btn")?.addEventListener("click", async () => {
+  const ids = Array.from(selectedVideoIds);
+  if (ids.length === 0) return;
+  if (!confirm(`Remove ${ids.length} selected video(s) from the portal?\n\nThe original files will stay safe in Google Drive.`)) return;
+  const removedDriveIds = currentVideos.filter((v) => selectedVideoIds.has(v.id) && v.driveFileId).map((v) => v.driveFileId);
+  const res = await fetch(`${API_BASE}/bulk-delete`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ids, deleteFromDrive: false })
+  });
+  if (!res.ok) return showToast("Failed to remove selected videos", "error");
+  syncDriveStateAfterRemoval(removedDriveIds);
+  selectedVideoIds.clear();
+  await loadDashboardData();
+  showToast(`Removed ${ids.length} video(s) from Portal (kept in Drive)`, "success");
+});
+
 document.getElementById("bulk-delete-btn")?.addEventListener("click", async () => {
   const ids = Array.from(selectedVideoIds);
   if (ids.length === 0) return;
   if (!confirm(`Remove ${ids.length} selected video(s) from the portal?`)) return;
   const trashDrive = confirm("Also move Google Drive files to Trash? (Cancel = keep files in Drive)");
+  const removedDriveIds = currentVideos.filter((v) => selectedVideoIds.has(v.id) && v.driveFileId).map((v) => v.driveFileId);
   await fetch(`${API_BASE}/bulk-delete`, {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ ids, deleteFromDrive: trashDrive })
   });
+  syncDriveStateAfterRemoval(removedDriveIds);
   selectedVideoIds.clear();
   await loadDashboardData();
   showToast(`Deleted ${ids.length} video(s)`, "info");
@@ -1978,6 +2003,11 @@ function openPlayerModal(video) {
   const i = document.getElementById("iframe-player");
   const dlV = document.getElementById("player-download-video-btn");
   const dlA = document.getElementById("player-download-audio-btn");
+  const rmPortalBtn = document.getElementById("player-remove-portal-btn");
+  if (rmPortalBtn) {
+    const inPortal = Boolean(video.id) && !String(video.id).startsWith("gdrive:");
+    rmPortalBtn.classList.toggle("hidden", !(inPortal && canEditVideo(video)));
+  }
 
   if (pb.type === "iframe") {
     p.classList.add("hidden");
@@ -2000,6 +2030,7 @@ function openPlayerModal(video) {
 }
 
 document.getElementById("player-copy-link-btn")?.addEventListener("click", () => { if (modalPlayerVideo) copyToClipboard(getSoloWatchUrl(modalPlayerVideo), "Solo link copied!"); });
+document.getElementById("player-remove-portal-btn")?.addEventListener("click", () => { if (modalPlayerVideo) removeFromPortal(modalPlayerVideo, { closePlayer: true }); });
 document.getElementById("player-download-video-btn")?.addEventListener("click", () => { if (modalPlayerVideo) triggerVideoDownload(modalPlayerVideo); });
 document.getElementById("player-download-audio-btn")?.addEventListener("click", () => { if (modalPlayerVideo) triggerAudioOnlyDownload(modalPlayerVideo); });
 
@@ -2357,6 +2388,40 @@ async function openAnalyticsModal(video) {
 
 // ================= DELETE, SETTINGS SAVE & DRIVE STATUS =================
 
+function syncDriveStateAfterRemoval(driveFileIds) {
+  const idSet = new Set((driveFileIds || []).filter(Boolean));
+  if (idSet.size === 0 || !Array.isArray(driveVideos) || driveVideos.length === 0) return;
+  let changed = false;
+  driveVideos.forEach((f) => {
+    if (idSet.has(f.driveFileId)) {
+      f.included = false;
+      f.sectionIds = [];
+      f.portalId = null;
+      changed = true;
+    }
+  });
+  if (changed && currentView === "drive") {
+    renderDriveBrowserGrid();
+  }
+}
+
+async function removeFromPortal(video, opts = {}) {
+  if (!video || !video.id || String(video.id).startsWith("gdrive:")) return;
+  const keepNote = getVideoSource(video) === "gdrive" ? "\n\nThe original file will stay safe in Google Drive." : "";
+  if (!confirm(`Remove "${video.title || "this video"}" from the portal?${keepNote}`)) return;
+  const res = await fetch(`${API_BASE}/delete-video`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ id: video.id, deleteFromDrive: false })
+  });
+  if (!res.ok) return showToast("Could not remove video from portal", "error");
+  if (opts.closePlayer) closeModal("player-modal");
+  selectedVideoIds.delete(video.id);
+  syncDriveStateAfterRemoval([video.driveFileId]);
+  await loadDashboardData();
+  showToast(`Removed "${video.title || "video"}" from Portal (kept in Drive)`, "success");
+}
+
 async function deleteSingleVideo(video) {
   if (!confirm(`Delete "${video.title || "this video"}" from the portal?`)) return;
   let deleteFromDrive = false;
@@ -2368,6 +2433,8 @@ async function deleteSingleVideo(video) {
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ id: video.id, deleteFromDrive })
   });
+  selectedVideoIds.delete(video.id);
+  syncDriveStateAfterRemoval([video.driveFileId]);
   await loadDashboardData();
   showToast("Video deleted", "info");
 }

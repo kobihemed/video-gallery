@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Portal</title>
+  <title>Kobi's Video Gallery</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=8" />
+  <link rel="stylesheet" href="style.css?v=9" />
   <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" defer></script>
 </head>
 <body class="theme-dark">
@@ -104,7 +104,7 @@
           <div class="brand-infinity-logo">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
           </div>
-          <span id="page-title-heading" class="navbar-brand-title">Video Gallery</span>
+          <span id="page-title-heading" class="navbar-brand-title">Kobi's Video Gallery</span>
         </div>
       </div>
 
@@ -278,6 +278,7 @@
               <div class="bulk-actions">
                 <button id="bulk-edit-labels-btn" class="st-btn st-btn-secondary st-btn-sm">Edit Labels</button>
                 <button id="bulk-share-collection-btn" class="st-btn st-btn-secondary st-btn-sm" title="Create shareable Collection">Share Collection</button>
+                <button id="bulk-remove-portal-btn" class="st-btn st-btn-warning st-btn-sm" title="Remove selected videos from the portal (files remain in Google Drive)">Remove from Portal</button>
                 <button id="bulk-delete-btn" class="st-btn st-btn-danger st-btn-sm">Delete</button>
               </div>
             </div>
@@ -574,6 +575,7 @@
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="player-remove-portal-btn" class="st-btn st-btn-warning st-btn-sm hidden" title="Remove from Portal (keeps file in Google Drive)">Remove from Portal</button>
           <button id="player-download-video-btn" class="st-btn st-btn-secondary st-btn-sm hidden">Download MP4</button>
           <button id="player-download-audio-btn" class="st-btn st-btn-secondary st-btn-sm hidden">Audio (MP3)</button>
           <button id="player-copy-link-btn" class="st-btn st-btn-primary st-btn-sm">Copy Link</button>
@@ -909,6 +911,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>
