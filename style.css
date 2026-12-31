@@ -1291,6 +1291,74 @@ html, body {
   margin: 0 0 20px;
 }
 
+/* Users & Access Management Cards */
+.users-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.user-row-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.user-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+  flex: 1;
+}
+
+.user-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.user-badges-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.user-perm-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-btn-sec);
+  color: var(--text-secondary);
+}
+
+.user-perm-pill.upload {
+  background: var(--blue-soft);
+  color: #60a5fa;
+}
+
+.user-perm-pill.disabled {
+  background: var(--danger-soft);
+  color: #fca5a5;
+}
+
+.card-owner-tag {
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-btn-sec);
+  padding: 2px 7px;
+  border-radius: 4px;
+  align-self: flex-start;
+}
+
 .drive-card {
   background: var(--bg-card);
   border: 1px solid var(--border);

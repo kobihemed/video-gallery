@@ -8,7 +8,18 @@ const UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024;
 const VIDEOS_PER_PAGE = 12;
 
 let adminToken = sessionStorage.getItem("vg_admin_token") || null;
+let currentUser = null; // { role: "admin"|"user", userId, username, displayName, canUpload, allowedLabelIds, canSeePublic }
+let managedUsers = [];
 let currentVideos = [];
+
+function isAuthenticated() { return Boolean(adminToken && currentUser); }
+function isAdminUser() { return Boolean(currentUser && currentUser.role === "admin"); }
+function canUserUpload() { return Boolean(currentUser && (currentUser.role === "admin" || currentUser.canUpload)); }
+function canEditVideo(video) {
+  if (!currentUser || !video) return false;
+  if (currentUser.role === "admin") return true;
+  return Boolean(video.canEdit || (video.ownerId && video.ownerId === currentUser.userId));
+}
 let labels = []; // Streamable Labels (stored in grid_settings.sections, excluding "default")
 let settings = {
   pageTitle: "Video Gallery",
@@ -421,6 +432,23 @@ async function initApp() {
 
 async function loadDashboardData() {
   try {
+    // Verify current session and live role/permissions first
+    if (adminToken) {
+      const meRes = await fetch(`${API_BASE}/me`, { headers: authHeaders() }).catch(() => null);
+      if (meRes && meRes.ok) {
+        const me = await meRes.json();
+        if (me.authenticated && me.user) {
+          currentUser = me.user;
+        } else {
+          adminToken = null;
+          currentUser = null;
+          sessionStorage.removeItem("vg_admin_token");
+        }
+      }
+    } else {
+      currentUser = null;
+    }
+
     const [vidRes, setRes] = await Promise.all([
       fetch(`${API_BASE}/videos`, { headers: authHeaders() }),
       fetch(`${API_BASE}/grid-settings`, { headers: authHeaders() }).catch(() => null)
@@ -447,7 +475,7 @@ async function loadDashboardData() {
     renderSidebarLabels();
     renderLibrary();
 
-    if (adminToken) refreshDriveStatus();
+    if (isAdminUser()) refreshDriveStatus();
   } catch (err) {
     console.error("Failed to load dashboard:", err);
     document.getElementById("gallery-container").innerHTML = `<div class="empty-state"><h3>Could not load videos</h3><p class="muted-label">Check your connection and reload.</p></div>`;
@@ -668,17 +696,36 @@ async function openPublicCollectionMode(code) {
 // ================= SIDEBAR, NAVBAR & VIEW SWITCHING =================
 
 function updateAdminVisibility() {
-  const isAdmin = Boolean(adminToken);
-  // Anonymous visitors never see sidebar, labels, or admin controls
-  document.getElementById("app-sidebar")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("sidebar-toggle-btn")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("account-menu-wrap")?.classList.toggle("hidden", !isAdmin);
+  const loggedIn = isAuthenticated();
+  const isAdmin = isAdminUser();
+  const canUp = canUserUpload();
+
+  // Topbar sign-in vs account menu
+  document.getElementById("navbar-signin-btn")?.classList.toggle("hidden", loggedIn);
+  document.getElementById("account-menu-wrap")?.classList.toggle("hidden", !loggedIn);
+  const accLabel = document.getElementById("account-trigger-label");
+  if (accLabel) accLabel.textContent = isAdmin ? "My Account" : (currentUser?.displayName || "Account");
+
+  // Admin-only sections inside My Account dropdown
+  document.getElementById("account-admin-settings-group")?.classList.toggle("hidden", !isAdmin);
+  document.getElementById("menu-open-drive")?.classList.toggle("hidden", !isAdmin);
+
+  // Sidebar: hidden for anonymous; role-tailored for logged-in users
+  document.getElementById("app-sidebar")?.classList.toggle("hidden", !loggedIn);
+  document.getElementById("sidebar-toggle-btn")?.classList.toggle("hidden", !loggedIn);
+  document.getElementById("nav-my-uploads")?.classList.toggle("hidden", !loggedIn || isAdmin);
+  document.getElementById("nav-unlabeled")?.classList.toggle("hidden", !isAdmin);
   document.getElementById("create-label-btn")?.classList.toggle("hidden", !isAdmin);
   document.getElementById("sidebar-drive-section")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("upload-banner")?.classList.toggle("hidden", !isAdmin);
+
+  // Upload banner: shown for Admin OR users granted canUpload
+  document.getElementById("upload-banner")?.classList.toggle("hidden", !canUp);
 }
 
 function switchView(viewName, filterKey = null) {
+  if ((viewName === "drive" || viewName === "settings") && !isAdminUser()) {
+    viewName = "library";
+  }
   activeView = viewName;
   if (filterKey !== null) {
     activeFilter = filterKey;
@@ -695,6 +742,7 @@ function switchView(viewName, filterKey = null) {
 
   if (viewName === "library") {
     if (activeFilter === "all") document.getElementById("nav-all-videos")?.classList.add("active");
+    else if (activeFilter === "mine") document.getElementById("nav-my-uploads")?.classList.add("active");
     else if (activeFilter === "unlabeled") document.getElementById("nav-unlabeled")?.classList.add("active");
     else {
       const btn = document.querySelector(`.sidebar-item[data-label-id="${activeFilter}"]`);
@@ -715,14 +763,18 @@ function switchView(viewName, filterKey = null) {
 
 function renderSidebarLabels() {
   const allCount = document.getElementById("count-all-videos");
+  const myCount = document.getElementById("count-my-uploads");
   const unlCount = document.getElementById("count-unlabeled");
   if (allCount) allCount.textContent = currentVideos.length;
+  if (myCount && currentUser) {
+    myCount.textContent = currentVideos.filter((v) => v.ownerId === currentUser.userId).length;
+  }
   if (unlCount) unlCount.textContent = currentVideos.filter((v) => getVideoLabels(v).length === 0).length;
 
   const list = document.getElementById("sidebar-labels-list");
   if (!list) return;
   list.innerHTML = "";
-  const isAdmin = Boolean(adminToken);
+  const isAdmin = isAdminUser();
 
   labels.forEach((lbl) => {
     const cnt = currentVideos.filter((v) => getVideoLabels(v).includes(lbl.id)).length;
@@ -768,12 +820,18 @@ function renderSidebarLabels() {
 }
 
 // Sidebar & Topbar Events
+document.getElementById("navbar-signin-btn")?.addEventListener("click", () => openModal("admin-modal"));
 document.getElementById("sidebar-toggle-btn")?.addEventListener("click", () => {
   document.getElementById("app-sidebar")?.classList.toggle("collapsed");
 });
 document.getElementById("nav-all-videos")?.addEventListener("click", () => switchView("library", "all"));
+document.getElementById("nav-my-uploads")?.addEventListener("click", () => switchView("library", "mine"));
 document.getElementById("nav-unlabeled")?.addEventListener("click", () => switchView("library", "unlabeled"));
 document.getElementById("nav-drive-browser")?.addEventListener("click", () => switchView("drive"));
+document.getElementById("nav-users-access")?.addEventListener("click", () => {
+  switchView("settings");
+  switchSettingsTab("users");
+});
 document.getElementById("nav-collections")?.addEventListener("click", () => switchView("collections"));
 document.getElementById("menu-open-collections")?.addEventListener("click", () => switchView("collections"));
 document.getElementById("menu-open-drive")?.addEventListener("click", () => switchView("drive"));
@@ -801,18 +859,20 @@ function switchSettingsTab(tab) {
   document.querySelectorAll(".settings-nav-btn[data-settings-tab]").forEach((b) => b.classList.toggle("active", b.dataset.settingsTab === tab));
   document.querySelectorAll(".settings-pane").forEach((p) => p.classList.toggle("active", p.id === `settings-pane-${tab}`));
   if (tab === "usage") refreshDriveStatus();
+  if (tab === "users") loadUsersList();
 }
 
 function toggleDarkMode(enabled) {
   settings.darkMode = Boolean(enabled);
   applySettings();
-  saveRemoteSettings();
+  if (isAdminUser()) saveRemoteSettings();
 }
 document.getElementById("dark-mode-checkbox")?.addEventListener("change", (e) => toggleDarkMode(e.target.checked));
 document.getElementById("profile-dark-mode-toggle")?.addEventListener("change", (e) => toggleDarkMode(e.target.checked));
 
 document.getElementById("menu-logout-btn")?.addEventListener("click", () => {
   adminToken = null;
+  currentUser = null;
   sessionStorage.removeItem("vg_admin_token");
   selectedVideoIds.clear();
   updateAdminVisibility();
@@ -829,8 +889,9 @@ function getFilteredLibraryVideos() {
 
   let list = currentVideos.filter((v) => {
     const vLabels = getVideoLabels(v);
+    if (activeFilter === "mine" && currentUser && v.ownerId !== currentUser.userId) return false;
     if (activeFilter === "unlabeled" && vLabels.length > 0) return false;
-    if (activeFilter !== "all" && activeFilter !== "unlabeled" && !vLabels.includes(activeFilter)) return false;
+    if (activeFilter !== "all" && activeFilter !== "unlabeled" && activeFilter !== "mine" && !vLabels.includes(activeFilter)) return false;
     if (q && !(v.title || "").toLowerCase().includes(q)) return false;
     return true;
   });
@@ -842,17 +903,19 @@ function getFilteredLibraryVideos() {
 }
 
 function renderLibrary() {
-  const isAdmin = Boolean(adminToken);
+  const loggedIn = isAuthenticated();
+  const isAdmin = isAdminUser();
   const filtered = getFilteredLibraryVideos();
   const headingEl = document.getElementById("category-heading");
   const filterBarEl = document.querySelector(".filter-bar");
 
-  if (!isAdmin) {
+  if (!loggedIn) {
     headingEl.textContent = currentVideos.length > 0 ? `Public Videos (${filtered.length})` : "";
     if (filterBarEl) filterBarEl.classList.toggle("hidden", currentVideos.length === 0);
   } else {
     if (filterBarEl) filterBarEl.classList.remove("hidden");
-    if (activeFilter === "all") headingEl.textContent = `All videos (${filtered.length})`;
+    if (activeFilter === "all") headingEl.textContent = `${isAdmin ? "All videos" : "Authorized videos"} (${filtered.length})`;
+    else if (activeFilter === "mine") headingEl.textContent = `My uploads (${filtered.length})`;
     else if (activeFilter === "unlabeled") headingEl.textContent = `Unlabeled videos (${filtered.length})`;
     else {
       const lbl = labels.find((l) => l.id === activeFilter);
@@ -866,7 +929,7 @@ function renderLibrary() {
   const pagBar = document.getElementById("pagination-bar");
   container.innerHTML = "";
 
-  if (!isAdmin && currentVideos.length === 0) {
+  if (!loggedIn && currentVideos.length === 0) {
     pagBar.classList.add("hidden");
     container.innerHTML = `
       <div class="private-portal-gate">
@@ -874,8 +937,8 @@ function renderLibrary() {
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
         </div>
         <h2>Private Video Portal</h2>
-        <p class="muted-label">There are no public videos listed here. Direct video links shared with you will open directly, or sign in to manage your studio.</p>
-        <button id="gate-open-login-btn" class="st-btn st-btn-primary">Sign In to Studio</button>
+        <p class="muted-label">Sign in with your account to view authorized videos or upload your own. Direct shared video links work automatically.</p>
+        <button id="gate-open-login-btn" class="st-btn st-btn-primary">Sign In</button>
       </div>`;
     container.querySelector("#gate-open-login-btn")?.addEventListener("click", () => openModal("admin-modal"));
     return;
@@ -886,7 +949,7 @@ function renderLibrary() {
     container.innerHTML = `
       <div class="empty-state">
         <h3>No videos here yet</h3>
-        <p class="muted-label">${isAdmin ? 'Click "Upload video", paste a URL above, or open "My Google Drive" in the sidebar to add videos.' : "No matching videos found."}</p>
+        <p class="muted-label">${canUserUpload() ? 'Click "Upload video" or paste a URL above to add your first video.' : "No matching videos found."}</p>
       </div>`;
     return;
   }
@@ -941,7 +1004,9 @@ function renderLibrary() {
 }
 
 function createStreamableVideoCard(video) {
-  const isAdmin = Boolean(adminToken);
+  const loggedIn = isAuthenticated();
+  const isAdmin = isAdminUser();
+  const canEdit = canEditVideo(video);
   const isSelected = selectedVideoIds.has(video.id);
   const thumbUrl = getVideoThumbnail(video);
   const soloUrl = getSoloWatchUrl(video);
@@ -953,11 +1018,15 @@ function createStreamableVideoCard(video) {
   const vis = video.privacy?.visibility || "unlisted";
   let privacyBadge = "";
   let privacyBadgeClass = "";
-  if (isAdmin) {
+  if (canEdit) {
     if (vis === "public") { privacyBadge = "Public"; privacyBadgeClass = "public"; }
     else if (vis === "private") { privacyBadge = "Private"; privacyBadgeClass = "private"; }
     else if (video.privacy?.hasPassword) { privacyBadge = "Password"; }
   }
+
+  const ownerBadgeHtml = isAdmin && video.ownerId && video.ownerId !== "admin"
+    ? `<span class="card-owner-tag">By ${escapeHtml(video.ownerName || video.ownerId)}</span>`
+    : (loggedIn && !isAdmin && !canEdit ? `<span class="card-owner-tag">View only</span>` : "");
 
   const card = document.createElement("article");
   card.className = `video-card ${isSelected ? "selected" : ""}`;
@@ -967,7 +1036,7 @@ function createStreamableVideoCard(video) {
       <div class="card-thumb">
         ${thumbUrl ? "" : `<svg class="thumb-placeholder" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`}
       </div>
-      ${isAdmin ? `<input type="checkbox" class="card-checkbox" ${isSelected ? "checked" : ""} aria-label="Select video" />` : ""}
+      ${canEdit ? `<input type="checkbox" class="card-checkbox" ${isSelected ? "checked" : ""} aria-label="Select video" />` : ""}
       <button class="card-views-badge" title="View analytics">${video.plays || 0} ${video.plays === 1 ? "view" : "views"}</button>
       ${privacyBadge ? `<span class="card-privacy-badge ${privacyBadgeClass}">${privacyBadge}</span>` : ""}
       ${video.duration ? `<span class="card-duration">${escapeHtml(video.duration)}</span>` : ""}
@@ -979,18 +1048,21 @@ function createStreamableVideoCard(video) {
     </div>
 
     <div class="card-meta-block">
-      <input type="text" class="card-title-input" value="${escapeHtml(video.title || "")}" placeholder="${isAdmin ? "Add a title" : "Untitled"}" ${isAdmin ? "" : "readonly"} />
+      <input type="text" class="card-title-input" value="${escapeHtml(video.title || "")}" placeholder="${canEdit ? "Add a title" : "Untitled"}" ${canEdit ? "" : "readonly"} />
 
       <div class="card-link-row">
         <a class="card-shortlink" href="${soloUrl}" target="_blank" rel="noopener" title="${soloUrl}">${escapeHtml(shortDisplay)}</a>
         <button class="copy-link-inline-btn">Copy Link</button>
       </div>
 
-      ${isAdmin ? `
-      <button class="card-label-pill" title="Edit labels">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor"/></svg>
-        <span>${escapeHtml(labelText)}</span>
-      </button>` : ""}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+        ${loggedIn ? `
+        <button class="card-label-pill" title="${canEdit ? "Edit labels" : "Assigned labels"}" ${canEdit ? "" : "style='cursor:default;'"}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor"/></svg>
+          <span>${escapeHtml(labelText)}</span>
+        </button>` : ""}
+        ${ownerBadgeHtml}
+      </div>
     </div>
 
     <div class="card-action-bar">
@@ -1000,15 +1072,15 @@ function createStreamableVideoCard(video) {
         <button class="card-bar-btn btn-more" title="More options">⋯ More</button>
         <div class="card-dropdown-menu hidden more-menu">
           <button class="card-menu-item opt-analytics">Analytics</button>
-          ${isAdmin ? `
-            <button class="card-menu-item opt-toggle-public">${vis === "public" ? "🔒 Hide from Public Page" : "🌐 Show on Public Page"}</button>
+          ${isAdmin ? `<button class="card-menu-item opt-toggle-public">${vis === "public" ? "🔒 Hide from Public Page" : "🌐 Show on Public Page"}</button>` : ""}
+          ${canEdit ? `
             <button class="card-menu-item opt-thumb">Edit thumbnail</button>
             <button class="card-menu-item opt-labels">Edit labels</button>
             <button class="card-menu-item opt-privacy">Privacy</button>
-            <button class="card-menu-item opt-replace">Replace video</button>
+            ${canUserUpload() ? `<button class="card-menu-item opt-replace">Replace video</button>` : ""}
           ` : ""}
           <button class="card-menu-item opt-dl-links">Download links</button>
-          ${isAdmin ? `<button class="card-menu-item danger opt-delete">Delete</button>` : ""}
+          ${canEdit ? `<button class="card-menu-item danger opt-delete">Delete</button>` : ""}
         </div>
       </div>
     </div>
@@ -1044,8 +1116,8 @@ function createStreamableVideoCard(video) {
     openAnalyticsModal(video);
   });
 
-  // Inline title auto-save (Streamable signature!)
-  if (isAdmin) {
+  // Inline title auto-save (Owner or Admin only)
+  if (canEdit) {
     const titleInput = card.querySelector(".card-title-input");
     let lastSaved = video.title || "";
     const commitTitle = async () => {
@@ -1053,12 +1125,13 @@ function createStreamableVideoCard(video) {
       if (next === lastSaved) return;
       lastSaved = next;
       video.title = next;
-      await fetch(`${API_BASE}/edit-video`, {
+      const r = await fetch(`${API_BASE}/edit-video`, {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ id: video.id, title: next })
       });
-      showToast("Title saved", "success", 1600);
+      if (r.ok) showToast("Title saved", "success", 1600);
+      else showToast("Not allowed to edit this video", "error");
     };
     titleInput.addEventListener("blur", commitTitle);
     titleInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); titleInput.blur(); } });
@@ -1069,9 +1142,9 @@ function createStreamableVideoCard(video) {
     copyToClipboard(soloUrl, "Solo watch link copied!");
   });
 
-  // Label selector pill (Admin only)
+  // Label selector pill (Owner or Admin only)
   card.querySelector(".card-label-pill")?.addEventListener("click", () => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     openLabelsModal([video.id], vLabels);
   });
 
@@ -2017,6 +2090,9 @@ function openPrivacyModal(video) {
   privacyTargetVideo = video;
   const pv = video.privacy || settings.defaultPrivacy;
   document.getElementById("privacy-default-banner").classList.toggle("hidden", pv.useDefault === false);
+  // Only Admin can mark a video as globally Public on the homepage
+  const publicRadio = document.querySelector('input[name="vid-visibility"][value="public"]');
+  if (publicRadio) publicRadio.closest(".radio-row").classList.toggle("hidden", !isAdminUser());
   document.querySelectorAll('input[name="vid-visibility"]').forEach((r) => { r.checked = r.value === (pv.visibility || "unlisted"); });
   document.getElementById("vid-allow-download").checked = pv.allowDownload !== false;
   document.getElementById("vid-allow-share").checked = pv.allowShare !== false;
@@ -2261,18 +2337,156 @@ document.getElementById("import-file-input")?.addEventListener("change", (e) => 
   r.readAsText(f);
 });
 
+// ================= USERS & ACCESS MANAGEMENT (ADMIN ONLY) =================
+
+async function loadUsersList() {
+  if (!isAdminUser()) return;
+  const container = document.getElementById("users-list-container");
+  if (!container) return;
+  container.innerHTML = `<p class="muted-label">Loading users...</p>`;
+
+  try {
+    const res = await fetch(`${API_BASE}/users`, { headers: authHeaders() });
+    if (res.status === 401) return handleExpiredSession();
+    managedUsers = res.ok ? await res.json() : [];
+
+    if (managedUsers.length === 0) {
+      container.innerHTML = `<div class="empty-state" style="padding:32px;"><h3>No users yet</h3><p class="muted-label">Click "+ Add User" to grant someone access to specific labels or let them upload their own videos.</p></div>`;
+      return;
+    }
+
+    container.innerHTML = "";
+    managedUsers.forEach((u) => {
+      const labelNames = (u.allowedLabelIds || []).map((id) => labels.find((l) => l.id === id)?.title).filter(Boolean);
+      const card = document.createElement("div");
+      card.className = "user-row-card";
+      card.innerHTML = `
+        <div class="user-row-info">
+          <div class="user-row-title">
+            <strong>${escapeHtml(u.displayName)}</strong>
+            <span class="muted-label">@${escapeHtml(u.username)}</span>
+            <span class="user-perm-pill ${u.active ? "" : "disabled"}">${u.active ? "Active" : "Disabled"}</span>
+            ${u.canUpload ? `<span class="user-perm-pill upload">Can Upload</span>` : `<span class="user-perm-pill">View Only</span>`}
+          </div>
+          <div class="user-badges-row">
+            <span class="muted-label">${u.videoCount || 0} uploads · Authorized Labels: ${labelNames.length > 0 ? escapeHtml(labelNames.join(", ")) : "Own uploads only"}</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="st-btn st-btn-secondary st-btn-sm edit-user-btn">Edit</button>
+          <button class="st-btn st-btn-secondary st-btn-sm toggle-user-btn">${u.active ? "Disable" : "Enable"}</button>
+          <button class="st-btn st-btn-danger st-btn-sm del-user-btn">Delete</button>
+        </div>
+      `;
+
+      card.querySelector(".edit-user-btn").addEventListener("click", () => openUserModal(u));
+      card.querySelector(".toggle-user-btn").addEventListener("click", async () => {
+        await fetch(`${API_BASE}/users/${encodeURIComponent(u.id)}`, {
+          method: "PUT",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ active: !u.active })
+        });
+        loadUsersList();
+        showToast(u.active ? `Disabled @${u.username}` : `Enabled @${u.username}`, "info");
+      });
+      card.querySelector(".del-user-btn").addEventListener("click", async () => {
+        if (!confirm(`Delete user "@${u.username}"? Videos they uploaded will remain in your library.`)) return;
+        await fetch(`${API_BASE}/users/${encodeURIComponent(u.id)}`, { method: "DELETE", headers: authHeaders() });
+        loadUsersList();
+        showToast(`Deleted @${u.username}`, "info");
+      });
+
+      container.appendChild(card);
+    });
+  } catch {
+    container.innerHTML = `<p class="error-text">Failed to load users.</p>`;
+  }
+}
+
+function openUserModal(user = null) {
+  document.getElementById("edit-user-id").value = user ? user.id : "";
+  document.getElementById("user-modal-heading").textContent = user ? `Edit User — @${user.username}` : "Create User";
+  document.getElementById("user-display-name").value = user ? (user.displayName || "") : "";
+  const unameInput = document.getElementById("user-username");
+  unameInput.value = user ? user.username : "";
+  unameInput.disabled = Boolean(user);
+  document.getElementById("user-password").value = "";
+  document.getElementById("user-password").required = !user;
+  document.getElementById("user-pw-hint").textContent = user ? "(leave blank to keep current)" : "(required)";
+  document.getElementById("user-active-chk").checked = user ? user.active !== false : true;
+  document.getElementById("user-can-upload-chk").checked = user ? Boolean(user.canUpload) : true;
+  document.getElementById("user-can-see-public-chk").checked = user ? Boolean(user.canSeePublic) : false;
+  document.getElementById("user-form-error").textContent = "";
+
+  const allowedSet = new Set(user ? (user.allowedLabelIds || []) : []);
+  const wrap = document.getElementById("user-labels-checklist");
+  if (labels.length === 0) {
+    wrap.innerHTML = `<span class="muted-label">No labels created yet. You can still allow uploading (they'll see only their own uploads).</span>`;
+  } else {
+    wrap.innerHTML = labels.map((lbl) => {
+      const checked = allowedSet.has(lbl.id);
+      return `
+        <label class="label-toggle-chip ${checked ? "checked" : ""}">
+          <input type="checkbox" value="${lbl.id}" ${checked ? "checked" : ""} />
+          ${escapeHtml(lbl.title)}
+        </label>`;
+    }).join("");
+    wrap.querySelectorAll("input").forEach((c) => {
+      c.addEventListener("change", () => c.closest("label").classList.toggle("checked", c.checked));
+    });
+  }
+
+  openModal("user-modal");
+}
+
+document.getElementById("open-create-user-btn")?.addEventListener("click", () => openUserModal(null));
+
+document.getElementById("user-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById("user-form-error");
+  errEl.textContent = "";
+
+  const id = document.getElementById("edit-user-id").value;
+  const payload = {
+    displayName: document.getElementById("user-display-name").value.trim(),
+    username: document.getElementById("user-username").value.trim().toLowerCase(),
+    password: document.getElementById("user-password").value,
+    active: document.getElementById("user-active-chk").checked,
+    canUpload: document.getElementById("user-can-upload-chk").checked,
+    canSeePublic: document.getElementById("user-can-see-public-chk").checked,
+    allowedLabelIds: Array.from(document.querySelectorAll("#user-labels-checklist input:checked")).map((c) => c.value)
+  };
+
+  const res = await fetch(id ? `${API_BASE}/users/${encodeURIComponent(id)}` : `${API_BASE}/users`, {
+    method: id ? "PUT" : "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    errEl.textContent = data.error || "Could not save user";
+    return;
+  }
+
+  closeModal("user-modal");
+  loadUsersList();
+  showToast(id ? "User updated!" : `User "@${payload.username}" created!`, "success");
+});
+
 // ================= LOGIN & SECRET TRIGGERS =================
 
 function handleExpiredSession() {
   adminToken = null;
+  currentUser = null;
   sessionStorage.removeItem("vg_admin_token");
   updateAdminVisibility();
   openModal("admin-modal");
-  showToast("Session expired — please log in again", "error");
+  showToast("Session expired — please sign in again", "error");
 }
 
 document.getElementById("login-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const username = (document.getElementById("login-username")?.value || "").trim();
   const pw = document.getElementById("admin-password").value;
   const errEl = document.getElementById("login-error");
   errEl.textContent = "";
@@ -2280,17 +2494,20 @@ document.getElementById("login-form")?.addEventListener("submit", async (e) => {
     const res = await fetch(`${API_BASE}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: pw })
+      body: JSON.stringify({ username, password: pw })
     });
     const d = await res.json();
     if (res.ok && d.token) {
       adminToken = d.token;
+      currentUser = d.user || null;
       sessionStorage.setItem("vg_admin_token", adminToken);
+      document.getElementById("admin-password").value = "";
       closeModal("admin-modal");
+      switchView("library", "all");
       await loadDashboardData();
-      showToast("Signed in!", "success");
+      showToast(`Welcome, ${currentUser?.displayName || "Admin"}!`, "success");
     } else {
-      errEl.textContent = d.error || "Invalid password";
+      errEl.textContent = d.error || "Invalid credentials";
     }
   } catch { errEl.textContent = "Network error"; }
 });
@@ -2299,7 +2516,7 @@ let keyBuffer = "";
 window.addEventListener("keydown", async (e) => {
   const tag = e.target ? e.target.tagName : "";
   if (e.key === "Escape") {
-    ["player-modal", "embed-modal", "download-modal", "labels-modal", "create-label-modal", "thumb-modal", "privacy-modal", "replace-modal", "analytics-modal", "admin-modal"].forEach(closeModal);
+    ["player-modal", "embed-modal", "download-modal", "labels-modal", "create-label-modal", "thumb-modal", "privacy-modal", "replace-modal", "analytics-modal", "admin-modal", "user-modal"].forEach(closeModal);
     closeAllPopovers();
     return;
   }
