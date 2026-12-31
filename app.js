@@ -14,7 +14,7 @@ let settings = {
   pageTitle: "Video Gallery",
   darkMode: true,
   driveRootFolderId: "",
-  defaultPrivacy: { visibility: "public", allowDownload: true, allowShare: true },
+  defaultPrivacy: { visibility: "unlisted", allowDownload: true, allowShare: true },
   playerAppearance: { playerColor: "#0f90fa", watermarkEnabled: false, watermarkText: "", removeBranding: true }
 };
 
@@ -27,11 +27,17 @@ let activeFilter = "all"; // "all" | "unlabeled" | label.id
 let currentPage = 1;
 let selectedVideoIds = new Set();
 
-// Drive Browser State
+// Drive Browser & Collapsible Folder Tree State
 let driveVideos = [];
-let driveFolders = [];
 let driveNextPageToken = null;
 let driveBrowserLoaded = false;
+let driveTreeLoaded = false;
+let driveUploadRootFolderId = "";
+let selectedDriveFolderId = ""; // "" = All Drive Videos, "root" = My Drive root, or specific folder ID
+let selectedDrivePath = "All Drive Videos";
+let driveChildrenCache = new Map(); // parentId -> Array<{ id, name }>
+let driveLoadingNodes = new Set();
+let expandedDriveFolders = new Set(["root"]);
 
 // Active Modal Targets
 let modalPlayerVideo = null;
@@ -368,7 +374,7 @@ function applySettings() {
   const rbChk = document.getElementById("setting-remove-branding");
   if (rbChk) rbChk.checked = settings.playerAppearance?.removeBranding !== false;
 
-  const defVis = settings.defaultPrivacy?.visibility || "public";
+  const defVis = settings.defaultPrivacy?.visibility || "unlisted";
   document.querySelectorAll('input[name="def-visibility"]').forEach((r) => { r.checked = r.value === defVis; });
   const defDl = document.getElementById("def-allow-download");
   if (defDl) defDl.checked = settings.defaultPrivacy?.allowDownload !== false;
@@ -417,7 +423,7 @@ async function loadDashboardData() {
   try {
     const [vidRes, setRes] = await Promise.all([
       fetch(`${API_BASE}/videos`, { headers: authHeaders() }),
-      fetch(`${API_BASE}/grid-settings`).catch(() => null)
+      fetch(`${API_BASE}/grid-settings`, { headers: authHeaders() }).catch(() => null)
     ]);
 
     currentVideos = vidRes && vidRes.ok ? await vidRes.json() : [];
@@ -431,7 +437,7 @@ async function loadDashboardData() {
         pageTitle: saved.pageTitle || "Video Gallery",
         darkMode: saved.darkMode !== undefined ? Boolean(saved.darkMode) : true,
         driveRootFolderId: saved.driveRootFolderId || "",
-        defaultPrivacy: { visibility: "public", allowDownload: true, allowShare: true, ...(saved.defaultPrivacy || {}) },
+        defaultPrivacy: { visibility: "unlisted", allowDownload: true, allowShare: true, ...(saved.defaultPrivacy || {}) },
         playerAppearance: { playerColor: "#0f90fa", watermarkEnabled: false, watermarkText: "", removeBranding: true, ...(saved.playerAppearance || {}) }
       };
     }
@@ -663,6 +669,9 @@ async function openPublicCollectionMode(code) {
 
 function updateAdminVisibility() {
   const isAdmin = Boolean(adminToken);
+  // Anonymous visitors never see sidebar, labels, or admin controls
+  document.getElementById("app-sidebar")?.classList.toggle("hidden", !isAdmin);
+  document.getElementById("sidebar-toggle-btn")?.classList.toggle("hidden", !isAdmin);
   document.getElementById("account-menu-wrap")?.classList.toggle("hidden", !isAdmin);
   document.getElementById("create-label-btn")?.classList.toggle("hidden", !isAdmin);
   document.getElementById("sidebar-drive-section")?.classList.toggle("hidden", !isAdmin);
@@ -833,13 +842,22 @@ function getFilteredLibraryVideos() {
 }
 
 function renderLibrary() {
+  const isAdmin = Boolean(adminToken);
   const filtered = getFilteredLibraryVideos();
   const headingEl = document.getElementById("category-heading");
-  if (activeFilter === "all") headingEl.textContent = `All videos (${filtered.length})`;
-  else if (activeFilter === "unlabeled") headingEl.textContent = `Unlabeled videos (${filtered.length})`;
-  else {
-    const lbl = labels.find((l) => l.id === activeFilter);
-    headingEl.textContent = `${lbl ? lbl.title : "Label"} (${filtered.length})`;
+  const filterBarEl = document.querySelector(".filter-bar");
+
+  if (!isAdmin) {
+    headingEl.textContent = currentVideos.length > 0 ? `Public Videos (${filtered.length})` : "";
+    if (filterBarEl) filterBarEl.classList.toggle("hidden", currentVideos.length === 0);
+  } else {
+    if (filterBarEl) filterBarEl.classList.remove("hidden");
+    if (activeFilter === "all") headingEl.textContent = `All videos (${filtered.length})`;
+    else if (activeFilter === "unlabeled") headingEl.textContent = `Unlabeled videos (${filtered.length})`;
+    else {
+      const lbl = labels.find((l) => l.id === activeFilter);
+      headingEl.textContent = `${lbl ? lbl.title : "Label"} (${filtered.length})`;
+    }
   }
 
   updateBulkBar();
@@ -848,12 +866,27 @@ function renderLibrary() {
   const pagBar = document.getElementById("pagination-bar");
   container.innerHTML = "";
 
+  if (!isAdmin && currentVideos.length === 0) {
+    pagBar.classList.add("hidden");
+    container.innerHTML = `
+      <div class="private-portal-gate">
+        <div class="lock-icon-badge" style="margin-bottom:12px;">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </div>
+        <h2>Private Video Portal</h2>
+        <p class="muted-label">There are no public videos listed here. Direct video links shared with you will open directly, or sign in to manage your studio.</p>
+        <button id="gate-open-login-btn" class="st-btn st-btn-primary">Sign In to Studio</button>
+      </div>`;
+    container.querySelector("#gate-open-login-btn")?.addEventListener("click", () => openModal("admin-modal"));
+    return;
+  }
+
   if (filtered.length === 0) {
     pagBar.classList.add("hidden");
     container.innerHTML = `
       <div class="empty-state">
         <h3>No videos here yet</h3>
-        <p class="muted-label">${adminToken ? 'Click "Upload video", paste a URL above, or open "My Google Drive" in the sidebar to add videos.' : "No matching videos found."}</p>
+        <p class="muted-label">${isAdmin ? 'Click "Upload video", paste a URL above, or open "My Google Drive" in the sidebar to add videos.' : "No matching videos found."}</p>
       </div>`;
     return;
   }
@@ -917,9 +950,14 @@ function createStreamableVideoCard(video) {
   const labelNames = vLabels.map((id) => labels.find((l) => l.id === id)?.title).filter(Boolean);
   const labelText = labelNames.length > 0 ? labelNames.join(", ") : "None";
 
-  const privacyBadge = video.privacy?.visibility === "private"
-    ? "Private"
-    : (video.privacy?.hasPassword ? "Password" : (video.privacy?.visibility === "unlisted" ? "Hidden" : ""));
+  const vis = video.privacy?.visibility || "unlisted";
+  let privacyBadge = "";
+  let privacyBadgeClass = "";
+  if (isAdmin) {
+    if (vis === "public") { privacyBadge = "Public"; privacyBadgeClass = "public"; }
+    else if (vis === "private") { privacyBadge = "Private"; privacyBadgeClass = "private"; }
+    else if (video.privacy?.hasPassword) { privacyBadge = "Password"; }
+  }
 
   const card = document.createElement("article");
   card.className = `video-card ${isSelected ? "selected" : ""}`;
@@ -931,7 +969,7 @@ function createStreamableVideoCard(video) {
       </div>
       ${isAdmin ? `<input type="checkbox" class="card-checkbox" ${isSelected ? "checked" : ""} aria-label="Select video" />` : ""}
       <button class="card-views-badge" title="View analytics">${video.plays || 0} ${video.plays === 1 ? "view" : "views"}</button>
-      ${privacyBadge ? `<span class="card-privacy-badge">${privacyBadge}</span>` : ""}
+      ${privacyBadge ? `<span class="card-privacy-badge ${privacyBadgeClass}">${privacyBadge}</span>` : ""}
       ${video.duration ? `<span class="card-duration">${escapeHtml(video.duration)}</span>` : ""}
       <div class="card-play-overlay">
         <div class="card-play-circle">
@@ -941,17 +979,18 @@ function createStreamableVideoCard(video) {
     </div>
 
     <div class="card-meta-block">
-      <input type="text" class="card-title-input" value="${escapeHtml(video.title || "")}" placeholder="Add a title" ${isAdmin ? "" : "readonly"} />
+      <input type="text" class="card-title-input" value="${escapeHtml(video.title || "")}" placeholder="${isAdmin ? "Add a title" : "Untitled"}" ${isAdmin ? "" : "readonly"} />
 
       <div class="card-link-row">
         <a class="card-shortlink" href="${soloUrl}" target="_blank" rel="noopener" title="${soloUrl}">${escapeHtml(shortDisplay)}</a>
         <button class="copy-link-inline-btn">Copy Link</button>
       </div>
 
+      ${isAdmin ? `
       <button class="card-label-pill" title="Edit labels">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor"/></svg>
         <span>${escapeHtml(labelText)}</span>
-      </button>
+      </button>` : ""}
     </div>
 
     <div class="card-action-bar">
@@ -962,6 +1001,7 @@ function createStreamableVideoCard(video) {
         <div class="card-dropdown-menu hidden more-menu">
           <button class="card-menu-item opt-analytics">Analytics</button>
           ${isAdmin ? `
+            <button class="card-menu-item opt-toggle-public">${vis === "public" ? "🔒 Hide from Public Page" : "🌐 Show on Public Page"}</button>
             <button class="card-menu-item opt-thumb">Edit thumbnail</button>
             <button class="card-menu-item opt-labels">Edit labels</button>
             <button class="card-menu-item opt-privacy">Privacy</button>
@@ -1029,8 +1069,8 @@ function createStreamableVideoCard(video) {
     copyToClipboard(soloUrl, "Solo watch link copied!");
   });
 
-  // Label selector pill
-  card.querySelector(".card-label-pill").addEventListener("click", () => {
+  // Label selector pill (Admin only)
+  card.querySelector(".card-label-pill")?.addEventListener("click", () => {
     if (!isAdmin) return;
     openLabelsModal([video.id], vLabels);
   });
@@ -1049,6 +1089,23 @@ function createStreamableVideoCard(video) {
   });
 
   card.querySelector(".opt-analytics").addEventListener("click", () => { closeAllPopovers(); openAnalyticsModal(video); });
+  card.querySelector(".opt-toggle-public")?.addEventListener("click", async () => {
+    closeAllPopovers();
+    const nextVis = vis === "public" ? "unlisted" : "public";
+    await fetch(`${API_BASE}/video/${encodeURIComponent(video.id)}/privacy`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        useDefault: false,
+        visibility: nextVis,
+        allowDownload: video.privacy?.allowDownload !== false,
+        allowShare: video.privacy?.allowShare !== false
+      })
+    });
+    await refreshVideosQuiet();
+    renderLibrary();
+    showToast(nextVis === "public" ? "Video is now shown on Public Page" : "Video hidden from Public Page (Link Only)", "success");
+  });
   card.querySelector(".opt-thumb")?.addEventListener("click", () => { closeAllPopovers(); openThumbModal(video); });
   card.querySelector(".opt-labels")?.addEventListener("click", () => { closeAllPopovers(); openLabelsModal([video.id], vLabels); });
   card.querySelector(".opt-privacy")?.addEventListener("click", () => { closeAllPopovers(); openPrivacyModal(video); });
@@ -1303,7 +1360,150 @@ async function uploadFilesToDrive(files) {
   await loadDashboardData();
 }
 
-// ================= FULL GOOGLE DRIVE BROWSER =================
+// ================= FULL GOOGLE DRIVE BROWSER & COLLAPSIBLE FOLDER TREE =================
+
+async function fetchDriveFolderChildren(parentId) {
+  if (driveChildrenCache.has(parentId)) return driveChildrenCache.get(parentId);
+  driveLoadingNodes.add(parentId);
+  renderDriveFolderTree();
+  try {
+    const res = await fetch(`${API_BASE}/drive/folders?parentId=${encodeURIComponent(parentId)}`, { headers: authHeaders() });
+    if (res.status === 401) { handleExpiredSession(); return []; }
+    const data = await res.json();
+    if (data.rootFolderId) driveUploadRootFolderId = data.rootFolderId;
+    const list = Array.isArray(data.folders) ? data.folders : [];
+    driveChildrenCache.set(parentId, list);
+    return list;
+  } catch {
+    return [];
+  } finally {
+    driveLoadingNodes.delete(parentId);
+    renderDriveFolderTree();
+  }
+}
+
+async function initDriveFolderTree() {
+  if (driveTreeLoaded) {
+    renderDriveFolderTree();
+    return;
+  }
+  driveTreeLoaded = true;
+  await fetchDriveFolderChildren("root");
+}
+
+function renderDriveFolderTree() {
+  const treeEl = document.getElementById("drive-folder-tree");
+  if (!treeEl) return;
+  treeEl.innerHTML = "";
+
+  // Shortcut 1: All Drive Videos (entire Drive)
+  const allRow = document.createElement("div");
+  allRow.className = `tree-node-row ${selectedDriveFolderId === "" ? "active" : ""}`;
+  allRow.innerHTML = `
+    <span class="tree-chevron-btn empty">•</span>
+    <button class="tree-folder-btn">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+      <span class="tree-folder-name">All Drive Videos</span>
+    </button>`;
+  allRow.querySelector(".tree-folder-btn").addEventListener("click", () => selectDriveFolder("", "All Drive Videos"));
+  treeEl.appendChild(allRow);
+
+  // Shortcut 2: Video Portal Upload Folder (if known)
+  if (driveUploadRootFolderId) {
+    const upRow = document.createElement("div");
+    upRow.className = `tree-node-row ${selectedDriveFolderId === driveUploadRootFolderId ? "active" : ""}`;
+    upRow.innerHTML = `
+      <span class="tree-chevron-btn empty">★</span>
+      <button class="tree-folder-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span class="tree-folder-name">Video Portal (Uploads)</span>
+      </button>`;
+    upRow.querySelector(".tree-folder-btn").addEventListener("click", () => selectDriveFolder(driveUploadRootFolderId, "My Drive › Video Portal"));
+    treeEl.appendChild(upRow);
+  }
+
+  // Recursive My Drive Folder Tree
+  treeEl.appendChild(buildTreeNode({ id: "root", name: "My Drive" }, "My Drive"));
+}
+
+function buildTreeNode(folder, pathLabel) {
+  const wrapper = document.createElement("div");
+  const isExpanded = expandedDriveFolders.has(folder.id);
+  const isLoading = driveLoadingNodes.has(folder.id);
+  const cachedChildren = driveChildrenCache.get(folder.id);
+  const knownEmpty = Array.isArray(cachedChildren) && cachedChildren.length === 0;
+
+  const row = document.createElement("div");
+  row.className = `tree-node-row ${selectedDriveFolderId === folder.id ? "active" : ""}`;
+
+  const chevBtn = document.createElement("button");
+  chevBtn.className = `tree-chevron-btn ${isExpanded ? "expanded" : ""} ${knownEmpty ? "empty" : ""}`;
+  chevBtn.title = isExpanded ? "Collapse folder" : "Expand folder";
+  chevBtn.textContent = knownEmpty ? "•" : "▸";
+  chevBtn.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    if (knownEmpty) return;
+    if (expandedDriveFolders.has(folder.id)) {
+      expandedDriveFolders.delete(folder.id);
+      renderDriveFolderTree();
+    } else {
+      expandedDriveFolders.add(folder.id);
+      if (!driveChildrenCache.has(folder.id)) {
+        await fetchDriveFolderChildren(folder.id);
+      } else {
+        renderDriveFolderTree();
+      }
+    }
+  });
+
+  const folderBtn = document.createElement("button");
+  folderBtn.className = "tree-folder-btn";
+  folderBtn.title = pathLabel;
+  folderBtn.innerHTML = `
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+    <span class="tree-folder-name">${escapeHtml(folder.name)}</span>
+  `;
+  folderBtn.addEventListener("click", async () => {
+    // Also expand on click if not loaded yet so navigating feels effortless
+    if (!expandedDriveFolders.has(folder.id)) {
+      expandedDriveFolders.add(folder.id);
+      if (!driveChildrenCache.has(folder.id)) fetchDriveFolderChildren(folder.id);
+    }
+    selectDriveFolder(folder.id, pathLabel);
+  });
+
+  row.appendChild(chevBtn);
+  row.appendChild(folderBtn);
+  wrapper.appendChild(row);
+
+  if (isExpanded) {
+    const childContainer = document.createElement("div");
+    childContainer.className = "tree-children";
+
+    if (isLoading) {
+      childContainer.innerHTML = `<div class="tree-loading-row">Loading subfolders...</div>`;
+    } else if (Array.isArray(cachedChildren) && cachedChildren.length > 0) {
+      cachedChildren.forEach((child) => {
+        childContainer.appendChild(buildTreeNode(child, `${pathLabel} › ${child.name}`));
+      });
+    } else if (Array.isArray(cachedChildren) && cachedChildren.length === 0) {
+      childContainer.innerHTML = `<div class="tree-loading-row">No subfolders</div>`;
+    }
+
+    wrapper.appendChild(childContainer);
+  }
+
+  return wrapper;
+}
+
+function selectDriveFolder(folderId, pathLabel) {
+  selectedDriveFolderId = folderId;
+  selectedDrivePath = pathLabel;
+  const bc = document.getElementById("drive-breadcrumb");
+  if (bc) bc.textContent = pathLabel;
+  renderDriveFolderTree();
+  loadDriveBrowser(true);
+}
 
 async function loadDriveBrowser(reset = true) {
   if (!adminToken) return;
@@ -1313,15 +1513,14 @@ async function loadDriveBrowser(reset = true) {
   if (reset) {
     driveVideos = [];
     driveNextPageToken = null;
-    grid.innerHTML = `<div class="empty-state"><h3>Loading your Google Drive videos...</h3></div>`;
-    loadDriveFolders();
+    grid.innerHTML = `<div class="empty-state"><h3>Loading videos from Google Drive...</h3></div>`;
+    initDriveFolderTree();
   }
 
   const q = (document.getElementById("drive-search-input")?.value || "").trim();
-  const folderId = (document.getElementById("drive-folder-filter")?.value || "").trim();
   const params = new URLSearchParams({ pageSize: "36" });
   if (q) params.set("q", q);
-  if (folderId) params.set("folderId", folderId);
+  if (selectedDriveFolderId) params.set("folderId", selectedDriveFolderId);
   if (!reset && driveNextPageToken) params.set("pageToken", driveNextPageToken);
 
   try {
@@ -1340,21 +1539,11 @@ async function loadDriveBrowser(reset = true) {
   }
 }
 
-async function loadDriveFolders() {
-  if (driveFolders.length > 0) return;
-  const res = await fetch(`${API_BASE}/drive/folders`, { headers: authHeaders() });
-  if (!res.ok) return;
-  const data = await res.json();
-  driveFolders = data.folders || [];
-  const sel = document.getElementById("drive-folder-filter");
-  sel.innerHTML = `<option value="">All Google Drive Folders</option>`;
-  driveFolders.forEach((f) => {
-    const opt = document.createElement("option");
-    opt.value = f.id;
-    opt.textContent = f.id === data.rootFolderId ? `★ ${f.name} (Upload Folder)` : f.name;
-    sel.appendChild(opt);
-  });
-}
+document.getElementById("drive-tree-collapse-all")?.addEventListener("click", () => {
+  expandedDriveFolders.clear();
+  expandedDriveFolders.add("root");
+  renderDriveFolderTree();
+});
 
 function renderDriveBrowserGrid() {
   const grid = document.getElementById("drive-videos-grid");
@@ -1460,8 +1649,11 @@ function renderDriveBrowserGrid() {
 }
 
 document.getElementById("drive-search-btn")?.addEventListener("click", () => loadDriveBrowser(true));
-document.getElementById("drive-refresh-btn")?.addEventListener("click", () => loadDriveBrowser(true));
-document.getElementById("drive-folder-filter")?.addEventListener("change", () => loadDriveBrowser(true));
+document.getElementById("drive-refresh-btn")?.addEventListener("click", () => {
+  driveChildrenCache.clear();
+  driveTreeLoaded = false;
+  loadDriveBrowser(true);
+});
 document.getElementById("drive-search-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") loadDriveBrowser(true); });
 document.getElementById("drive-load-more-btn")?.addEventListener("click", () => loadDriveBrowser(false));
 
@@ -1825,7 +2017,7 @@ function openPrivacyModal(video) {
   privacyTargetVideo = video;
   const pv = video.privacy || settings.defaultPrivacy;
   document.getElementById("privacy-default-banner").classList.toggle("hidden", pv.useDefault === false);
-  document.querySelectorAll('input[name="vid-visibility"]').forEach((r) => { r.checked = r.value === (pv.visibility || "public"); });
+  document.querySelectorAll('input[name="vid-visibility"]').forEach((r) => { r.checked = r.value === (pv.visibility || "unlisted"); });
   document.getElementById("vid-allow-download").checked = pv.allowDownload !== false;
   document.getElementById("vid-allow-share").checked = pv.allowShare !== false;
   document.getElementById("vid-password-toggle").checked = Boolean(pv.hasPassword);

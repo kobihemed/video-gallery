@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=4" />
+  <link rel="stylesheet" href="style.css?v=5" />
   <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" defer></script>
 </head>
 <body class="theme-dark">
@@ -292,28 +292,44 @@
           <div id="pagination-bar" class="pagination-bar hidden"></div>
         </div>
 
-        <!-- ===== VIEW B: FULL GOOGLE DRIVE BROWSER & LABEL CURATOR ===== -->
+        <!-- ===== VIEW B: FULL GOOGLE DRIVE BROWSER WITH HIERARCHICAL FOLDER TREE ===== -->
         <section id="view-drive" class="subview-container hidden">
           <div class="subview-header">
             <div>
               <h1>My Google Drive</h1>
-              <p class="muted-label">Browse every video across your entire Google Drive. Check labels to publish into your portal — uncheck all to remove from portal (never deletes files from Drive).</p>
+              <p class="muted-label">Browse your Google Drive folder tree. Expand/collapse folders on the left and check labels on any video to add it to your portal.</p>
             </div>
             <a id="drive-open-root-btn" class="st-btn st-btn-secondary st-btn-sm" href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener">Open Upload Folder ↗</a>
           </div>
 
-          <div class="drive-toolbar">
-            <input type="text" id="drive-search-input" class="st-input" placeholder="Search videos in Google Drive..." />
-            <select id="drive-folder-filter" class="st-select">
-              <option value="">All Google Drive Folders</option>
-            </select>
-            <button id="drive-search-btn" class="st-btn st-btn-primary">Search</button>
-            <button id="drive-refresh-btn" class="st-btn st-btn-secondary">Refresh</button>
-          </div>
+          <div class="drive-explorer-layout">
+            <!-- Left Collapsible Folder Tree Panel -->
+            <aside class="drive-tree-panel">
+              <div class="drive-tree-header">
+                <span>Folders</span>
+                <button id="drive-tree-collapse-all" class="tree-mini-btn" title="Collapse all folders">Collapse all</button>
+              </div>
+              <div id="drive-folder-tree" class="drive-folder-tree">
+                <div class="muted-label" style="padding:10px;">Loading folders...</div>
+              </div>
+            </aside>
 
-          <div id="drive-videos-grid" class="drive-grid"></div>
-          <div id="drive-load-more-wrap" class="pagination-bar hidden">
-            <button id="drive-load-more-btn" class="st-btn st-btn-secondary">Load more videos from Drive</button>
+            <!-- Right Videos Pane -->
+            <div class="drive-content-pane">
+              <div class="drive-toolbar">
+                <div id="drive-breadcrumb" class="drive-breadcrumb">All Drive Videos</div>
+                <div class="drive-search-cluster">
+                  <input type="text" id="drive-search-input" class="st-input" placeholder="Search videos in Drive..." />
+                  <button id="drive-search-btn" class="st-btn st-btn-primary st-btn-sm">Search</button>
+                  <button id="drive-refresh-btn" class="st-btn st-btn-secondary st-btn-sm">Refresh</button>
+                </div>
+              </div>
+
+              <div id="drive-videos-grid" class="drive-grid"></div>
+              <div id="drive-load-more-wrap" class="pagination-bar hidden">
+                <button id="drive-load-more-btn" class="st-btn st-btn-secondary">Load more videos from Drive</button>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -425,9 +441,9 @@
                 <p class="muted-label" style="margin-bottom:16px;">Change security and access preferences for videos that use default privacy settings.</p>
 
                 <div class="setting-block">
-                  <strong>Visibility</strong>
-                  <label class="radio-row"><input type="radio" name="def-visibility" value="public" checked /> <span><strong>Public</strong> — Anyone with a link can view.</span></label>
-                  <label class="radio-row"><input type="radio" name="def-visibility" value="unlisted" /> <span><strong>Hide on Portal</strong> — Hidden from public library, playable by direct link &amp; embed.</span></label>
+                  <strong>Default Visibility</strong>
+                  <label class="radio-row"><input type="radio" name="def-visibility" value="unlisted" checked /> <span><strong>Link Only (Recommended — Private Portal)</strong> — Hidden from homepage; anyone with the direct link can view.</span></label>
+                  <label class="radio-row"><input type="radio" name="def-visibility" value="public" /> <span><strong>Public</strong> — Visible on the public homepage (without showing your labels).</span></label>
                   <label class="radio-row"><input type="radio" name="def-visibility" value="private" /> <span><strong>Private</strong> — Only you (signed in) can view.</span></label>
                 </div>
 
@@ -688,9 +704,9 @@
 
       <div class="setting-block">
         <strong>Visibility</strong>
-        <label class="radio-row"><input type="radio" name="vid-visibility" value="public" checked /> <span><strong>Public</strong> — Anyone with a link can view.</span></label>
-        <label class="radio-row"><input type="radio" name="vid-visibility" value="unlisted" /> <span><strong>Hide on Portal</strong> — Hidden from gallery, embeddable &amp; shareable by link.</span></label>
-        <label class="radio-row"><input type="radio" name="vid-visibility" value="private" /> <span><strong>Private</strong> — Only you can view.</span></label>
+        <label class="radio-row"><input type="radio" name="vid-visibility" value="unlisted" checked /> <span><strong>Link Only</strong> — Hidden from public homepage; watchable via direct share link &amp; embed.</span></label>
+        <label class="radio-row"><input type="radio" name="vid-visibility" value="public" /> <span><strong>Public</strong> — Shown on the public homepage (labels stay hidden).</span></label>
+        <label class="radio-row"><input type="radio" name="vid-visibility" value="private" /> <span><strong>Private</strong> — Only you (signed in) can view.</span></label>
       </div>
 
       <div class="setting-row">
@@ -782,6 +798,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
