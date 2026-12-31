@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=6" />
+  <link rel="stylesheet" href="style.css?v=7" />
   <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" defer></script>
 </head>
 <body class="theme-dark">
@@ -558,7 +558,13 @@
         <iframe id="iframe-player" class="hidden" frameborder="0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
       </div>
       <div class="modal-player-bar">
-        <span id="player-stats-text" class="muted-label"></span>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <span id="player-stats-text" class="muted-label"></span>
+          <div id="player-drive-loc-row" class="drive-loc-inline hidden">
+            <span id="player-drive-path" class="muted-label"></span>
+            <a id="player-drive-folder-link" class="drive-open-btn" target="_blank" rel="noopener">Open Folder ↗</a>
+          </div>
+        </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button id="player-download-video-btn" class="st-btn st-btn-secondary st-btn-sm hidden">Download MP4</button>
           <button id="player-download-audio-btn" class="st-btn st-btn-secondary st-btn-sm hidden">Audio (MP3)</button>
@@ -895,6 +901,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

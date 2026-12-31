@@ -47,6 +47,7 @@ let driveUploadRootFolderId = "";
 let selectedDriveFolderId = ""; // "" = All Drive Videos, "root" = My Drive root, or specific folder ID
 let selectedDrivePath = "All Drive Videos";
 let driveChildrenCache = new Map(); // parentId -> Array<{ id, name }>
+let driveLocationCache = new Map(); // driveFileId -> { folderPath, folderUrl, folderName, fileUrl }
 let driveLoadingNodes = new Set();
 let expandedDriveFolders = new Set(["root"]);
 
@@ -715,7 +716,8 @@ function updateAdminVisibility() {
   document.getElementById("sidebar-toggle-btn")?.classList.toggle("hidden", !loggedIn);
   document.getElementById("nav-my-uploads")?.classList.toggle("hidden", !loggedIn || isAdmin);
   document.getElementById("nav-unlabeled")?.classList.toggle("hidden", !isAdmin);
-  document.getElementById("create-label-btn")?.classList.toggle("hidden", !isAdmin);
+  // Both Admin and managed users can create their own labels
+  document.getElementById("create-label-btn")?.classList.toggle("hidden", !loggedIn);
   document.getElementById("sidebar-drive-section")?.classList.toggle("hidden", !isAdmin);
 
   // Upload banner: shown for Admin OR users granted canUpload
@@ -794,22 +796,45 @@ function renderSidebarLabels() {
     btn.addEventListener("click", () => switchView("library", lbl.id));
     row.appendChild(btn);
 
-    if (isAdmin) {
+    const canManageLabel = isAdmin || Boolean(lbl.personal);
+    if (canManageLabel) {
       const moreBtn = document.createElement("button");
       moreBtn.className = "label-more-btn";
-      moreBtn.title = "Label options";
+      moreBtn.title = "Rename or delete label";
       moreBtn.textContent = "⋯";
-      moreBtn.addEventListener("click", (e) => {
+      moreBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const choice = prompt(`Label "${lbl.title}" — type a new name to rename, or type DELETE to remove this label:`, lbl.title);
         if (!choice) return;
         if (choice.trim().toUpperCase() === "DELETE") {
-          labels = labels.filter((l) => l.id !== lbl.id);
-          if (activeFilter === lbl.id) activeFilter = "all";
-          saveRemoteSettings().then(() => { renderSidebarLabels(); renderLibrary(); showToast("Label deleted", "info"); });
+          const r = await fetch(`${API_BASE}/user/labels/${encodeURIComponent(lbl.id)}`, {
+            method: "DELETE",
+            headers: authHeaders()
+          });
+          if (r.ok) {
+            labels = labels.filter((l) => l.id !== lbl.id);
+            if (activeFilter === lbl.id) activeFilter = "all";
+            renderSidebarLabels();
+            renderLibrary();
+            showToast("Label deleted", "info");
+          } else {
+            showToast("Could not delete label", "error");
+          }
         } else if (choice.trim() !== lbl.title) {
-          lbl.title = choice.trim();
-          saveRemoteSettings().then(() => { renderSidebarLabels(); renderLibrary(); showToast("Label renamed", "success"); });
+          const nextName = choice.trim();
+          const r = await fetch(`${API_BASE}/user/labels/${encodeURIComponent(lbl.id)}`, {
+            method: "PUT",
+            headers: authHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ title: nextName })
+          });
+          if (r.ok) {
+            lbl.title = nextName;
+            renderSidebarLabels();
+            renderLibrary();
+            showToast("Label renamed", "success");
+          } else {
+            showToast("Could not rename label", "error");
+          }
         }
       });
       row.appendChild(moreBtn);
@@ -914,7 +939,7 @@ function renderLibrary() {
     if (filterBarEl) filterBarEl.classList.toggle("hidden", currentVideos.length === 0);
   } else {
     if (filterBarEl) filterBarEl.classList.remove("hidden");
-    if (activeFilter === "all") headingEl.textContent = `${isAdmin ? "All videos" : "Authorized videos"} (${filtered.length})`;
+    if (activeFilter === "all") headingEl.textContent = `All Videos (${filtered.length})`;
     else if (activeFilter === "mine") headingEl.textContent = `My uploads (${filtered.length})`;
     else if (activeFilter === "unlabeled") headingEl.textContent = `Unlabeled videos (${filtered.length})`;
     else {
@@ -1063,6 +1088,12 @@ function createStreamableVideoCard(video) {
         </button>` : ""}
         ${ownerBadgeHtml}
       </div>
+
+      ${isAdmin && video.driveFileId ? `
+      <div class="card-drive-loc-row">
+        <span class="card-drive-path" title="Google Drive location">📁 Loading Drive path...</span>
+        <a class="drive-open-btn card-drive-folder-link" href="https://drive.google.com/file/d/${encodeURIComponent(video.driveFileId)}/view" target="_blank" rel="noopener" title="Open containing folder in Google Drive">Open Drive ↗</a>
+      </div>` : ""}
     </div>
 
     <div class="card-action-bar">
@@ -1073,6 +1104,7 @@ function createStreamableVideoCard(video) {
         <div class="card-dropdown-menu hidden more-menu">
           <button class="card-menu-item opt-analytics">Analytics</button>
           ${isAdmin ? `<button class="card-menu-item opt-toggle-public">${vis === "public" ? "🔒 Hide from Public Page" : "🌐 Show on Public Page"}</button>` : ""}
+          ${isAdmin && video.driveFileId ? `<a class="card-menu-item opt-drive-folder" href="https://drive.google.com/file/d/${encodeURIComponent(video.driveFileId)}/view" target="_blank" rel="noopener" style="text-decoration:none;">📁 Open Drive Folder ↗</a>` : ""}
           ${canEdit ? `
             <button class="card-menu-item opt-thumb">Edit thumbnail</button>
             <button class="card-menu-item opt-labels">Edit labels</button>
@@ -1186,7 +1218,37 @@ function createStreamableVideoCard(video) {
   card.querySelector(".opt-dl-links").addEventListener("click", () => { closeAllPopovers(); openDownloadModal(video); });
   card.querySelector(".opt-delete")?.addEventListener("click", () => { closeAllPopovers(); deleteSingleVideo(video); });
 
+  // Admin: Resolve and display exact Google Drive folder path + direct folder link
+  if (isAdmin && video.driveFileId) {
+    resolveDriveLocation(video.driveFileId).then((loc) => {
+      if (!loc) return;
+      const pathEl = card.querySelector(".card-drive-path");
+      const linkEl = card.querySelector(".card-drive-folder-link");
+      const menuLinkEl = card.querySelector(".opt-drive-folder");
+      if (pathEl) {
+        pathEl.textContent = `📁 ${loc.folderPath}`;
+        pathEl.title = loc.folderPath;
+      }
+      if (linkEl && loc.folderUrl) linkEl.href = loc.folderUrl;
+      if (menuLinkEl && loc.folderUrl) menuLinkEl.href = loc.folderUrl;
+    });
+  }
+
   return card;
+}
+
+async function resolveDriveLocation(fileId) {
+  if (!fileId || !isAdminUser()) return null;
+  if (driveLocationCache.has(fileId)) return driveLocationCache.get(fileId);
+  try {
+    const res = await fetch(`${API_BASE}/drive/location/${encodeURIComponent(fileId)}`, { headers: authHeaders() });
+    if (!res.ok) return null;
+    const data = await res.json();
+    driveLocationCache.set(fileId, data);
+    return data;
+  } catch {
+    return null;
+  }
 }
 
 // Search & Sort Controls
@@ -1819,6 +1881,24 @@ function openPlayerModal(video) {
   ].filter(Boolean).join(" · ");
   document.getElementById("player-watch-page-btn").href = getSoloWatchUrl(video);
 
+  // Admin: show Google Drive path + Open Folder button in Player Modal
+  const locRow = document.getElementById("player-drive-loc-row");
+  if (locRow) {
+    if (isAdminUser() && video.driveFileId) {
+      locRow.classList.remove("hidden");
+      document.getElementById("player-drive-path").textContent = "📁 Loading Google Drive location...";
+      const linkEl = document.getElementById("player-drive-folder-link");
+      linkEl.href = `https://drive.google.com/file/d/${encodeURIComponent(video.driveFileId)}/view`;
+      resolveDriveLocation(video.driveFileId).then((loc) => {
+        if (!loc) return;
+        document.getElementById("player-drive-path").textContent = `📁 ${loc.folderPath}`;
+        if (loc.folderUrl) linkEl.href = loc.folderUrl;
+      });
+    } else {
+      locRow.classList.add("hidden");
+    }
+  }
+
   const pb = getPlaybackSource(video);
   const p = document.getElementById("player");
   const i = document.getElementById("iframe-player");
@@ -1969,8 +2049,17 @@ document.getElementById("label-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const name = document.getElementById("label-name-input").value.trim();
   if (!name) return;
-  labels.push({ id: `lbl-${Date.now()}`, title: name });
-  await saveRemoteSettings();
+  const res = await fetch(`${API_BASE}/user/labels`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ title: name })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.label) {
+    showToast(data.error || "Could not create label", "error");
+    return;
+  }
+  labels.push(data.label);
   closeModal("create-label-modal");
   renderSidebarLabels();
   if (activeView === "drive") renderDriveBrowserGrid();
