@@ -599,7 +599,7 @@ function renderSoloWatchVideo(video) {
 
   const allowDl = video.privacy?.allowDownload !== false;
   const allowShare = video.privacy?.allowShare !== false;
-  const pb = getPlaybackSource(video, watchUnlockToken);
+  const pb = getPlaybackSource(video, watchUnlockToken || adminToken || null);
 
   const vEl = document.getElementById("watch-player");
   const iEl = document.getElementById("watch-iframe");
@@ -674,7 +674,7 @@ async function openPublicCollectionMode(code) {
     const listEl = document.getElementById("col-public-videos");
     listEl.innerHTML = "";
     (col.videos || []).forEach((v) => {
-      const pb = getPlaybackSource(v);
+      const pb = getPlaybackSource(v, adminToken || null);
       const wrap = document.createElement("div");
       wrap.className = "col-video-item";
       wrap.innerHTML = `
@@ -1994,7 +1994,14 @@ function openPlayerModal(video) {
     video.duration || "",
     formatBytes(video.size)
   ].filter(Boolean).join(" · ");
-  document.getElementById("player-watch-page-btn").href = getSoloWatchUrl(video);
+  const inPortal = Boolean(video.id) && !String(video.id).startsWith("gdrive:");
+  const watchPageBtn = document.getElementById("player-watch-page-btn");
+  if (watchPageBtn) {
+    watchPageBtn.href = inPortal ? getSoloWatchUrl(video) : "#";
+    watchPageBtn.classList.toggle("hidden", !inPortal);
+  }
+  const copyLinkBtn = document.getElementById("player-copy-link-btn");
+  if (copyLinkBtn) copyLinkBtn.classList.toggle("hidden", !inPortal);
 
   // Admin: show Google Drive path + Open Folder button in Player Modal
   const locRow = document.getElementById("player-drive-loc-row");
@@ -2014,14 +2021,13 @@ function openPlayerModal(video) {
     }
   }
 
-  const pb = getPlaybackSource(video);
+  const pb = getPlaybackSource(video, adminToken || null);
   const p = document.getElementById("player");
   const i = document.getElementById("iframe-player");
   const dlV = document.getElementById("player-download-video-btn");
   const dlA = document.getElementById("player-download-audio-btn");
   const rmPortalBtn = document.getElementById("player-remove-portal-btn");
   if (rmPortalBtn) {
-    const inPortal = Boolean(video.id) && !String(video.id).startsWith("gdrive:");
     rmPortalBtn.classList.toggle("hidden", !(inPortal && canEditVideo(video)));
   }
 
@@ -2047,8 +2053,8 @@ function openPlayerModal(video) {
 
 document.getElementById("player-copy-link-btn")?.addEventListener("click", () => { if (modalPlayerVideo) copyToClipboard(getSoloWatchUrl(modalPlayerVideo), "Solo link copied!"); });
 document.getElementById("player-remove-portal-btn")?.addEventListener("click", () => { if (modalPlayerVideo) removeFromPortal(modalPlayerVideo, { closePlayer: true }); });
-document.getElementById("player-download-video-btn")?.addEventListener("click", () => { if (modalPlayerVideo) triggerVideoDownload(modalPlayerVideo); });
-document.getElementById("player-download-audio-btn")?.addEventListener("click", () => { if (modalPlayerVideo) triggerAudioOnlyDownload(modalPlayerVideo); });
+document.getElementById("player-download-video-btn")?.addEventListener("click", () => { if (modalPlayerVideo) triggerVideoDownload(modalPlayerVideo, adminToken || null); });
+document.getElementById("player-download-audio-btn")?.addEventListener("click", () => { if (modalPlayerVideo) triggerAudioOnlyDownload(modalPlayerVideo, adminToken || null); });
 
 // 2. Embed Modal (Exact Streamable Options!)
 function openEmbedModal(video) {
@@ -2102,8 +2108,8 @@ function openDownloadModal(video) {
   openModal("download-modal");
 }
 
-document.getElementById("dl-modal-video-btn")?.addEventListener("click", () => { if (downloadTargetVideo) triggerVideoDownload(downloadTargetVideo); });
-document.getElementById("dl-modal-audio-btn")?.addEventListener("click", () => { if (downloadTargetVideo) triggerAudioOnlyDownload(downloadTargetVideo); });
+document.getElementById("dl-modal-video-btn")?.addEventListener("click", () => { if (downloadTargetVideo) triggerVideoDownload(downloadTargetVideo, adminToken || null); });
+document.getElementById("dl-modal-audio-btn")?.addEventListener("click", () => { if (downloadTargetVideo) triggerAudioOnlyDownload(downloadTargetVideo, adminToken || null); });
 document.getElementById("dl-modal-copy-url-btn")?.addEventListener("click", () => {
   if (!downloadTargetVideo) return;
   const pb = getPlaybackSource(downloadTargetVideo);
@@ -2197,7 +2203,7 @@ function openThumbModal(video) {
   document.getElementById("thumb-url-input").value = video.thumbnail || "";
   document.getElementById("thumb-preview-wrap").classList.add("hidden");
 
-  const pb = getPlaybackSource(video);
+  const pb = getPlaybackSource(video, adminToken || null);
   const frameSec = document.getElementById("thumb-frame-section");
   const vid = document.getElementById("thumb-frame-video");
   const slider = document.getElementById("thumb-timeline-slider");
