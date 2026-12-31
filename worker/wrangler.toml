@@ -8,3 +8,9 @@ kv_namespaces = [
 
 [vars]
 ALLOWED_ORIGIN = "https://kobihemed.github.io"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
