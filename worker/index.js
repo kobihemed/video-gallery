@@ -1,17 +1,6 @@
 /**
- * Video Gallery & Streamable-Style Portal API (Cloudflare Worker)
- * Backed by Cloudflare KV (metadata & analytics) + Google Drive API (MP4 storage & streaming)
- *
- * Required Wrangler Secrets (existing):
- *   - ADMIN_PASSWORD_HASH
- *   - PASSWORD_SALT
- *   - JWT_SECRET
- *
- * Optional Wrangler Secrets (for Google Drive streaming, sync, thumbnails & uploads):
- *   - GOOGLE_CLIENT_ID
- *   - GOOGLE_CLIENT_SECRET
- *   - GOOGLE_REFRESH_TOKEN
- *   - GOOGLE_DRIVE_ROOT_FOLDER_ID (can also be configured from Admin UI)
+ * Streamable-Style Video Portal API (Cloudflare Worker)
+ * Backed by Cloudflare KV (curated lists, custom thumbnails, analytics) + Google Drive API (MP4 storage & streaming)
  */
 
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
@@ -31,24 +20,24 @@ export default {
     try {
       const path = url.pathname.replace(/\/+$/, "") || "/";
 
-      // ---- Public Gallery & Watch Endpoints ----
+      // ---- Public Gallery & Solo Watch Endpoints ----
       if (path === "/videos" && request.method === "GET") {
         return await listVideos(env, corsHeaders);
       }
       if (path === "/grid-settings" && request.method === "GET") {
         return await getGridSettings(env, corsHeaders);
       }
-      if (path.startsWith("/video/") && request.method === "GET") {
+      if (path.startsWith("/video/") && !path.endsWith("/thumbnail") && request.method === "GET") {
         const key = decodeURIComponent(path.slice("/video/".length));
         return await getSingleVideo(key, env, corsHeaders);
       }
       if (path.startsWith("/stream/") && (request.method === "GET" || request.method === "HEAD")) {
         const key = decodeURIComponent(path.slice("/stream/".length));
-        return await streamVideo(request, key, env, corsHeaders);
+        return await streamVideo(request, url, key, env, corsHeaders);
       }
       if (path.startsWith("/thumb/") && request.method === "GET") {
         const key = decodeURIComponent(path.slice("/thumb/".length));
-        return await proxyThumbnail(key, env, corsHeaders);
+        return await serveThumbnail(key, env, corsHeaders);
       }
       if (path === "/increment-play" && request.method === "POST") {
         return await incrementPlay(request, env, corsHeaders);
@@ -59,7 +48,7 @@ export default {
         return await login(request, env, corsHeaders);
       }
 
-      // ---- Admin Video & Settings CRUD ----
+      // ---- Admin Video, Thumbnail & List CRUD ----
       if (path === "/add-video" && request.method === "POST") {
         return await addVideo(request, env, corsHeaders);
       }
@@ -72,6 +61,14 @@ export default {
       if (path === "/delete-video" && request.method === "POST") {
         return await deleteVideoFromBody(request, env, corsHeaders);
       }
+      if (path.startsWith("/video/") && path.endsWith("/thumbnail") && request.method === "POST") {
+        const id = decodeURIComponent(path.slice("/video/".length, -"/thumbnail".length));
+        return await setCustomThumbnail(request, id, env, corsHeaders);
+      }
+      if (path.startsWith("/video/") && path.endsWith("/thumbnail") && request.method === "DELETE") {
+        const id = decodeURIComponent(path.slice("/video/".length, -"/thumbnail".length));
+        return await deleteCustomThumbnail(request, id, env, corsHeaders);
+      }
       if (path.startsWith("/video/") && request.method === "DELETE") {
         const id = decodeURIComponent(path.slice("/video/".length));
         return await deleteVideoById(request, id, false, env, corsHeaders);
@@ -83,9 +80,18 @@ export default {
         return await getAnalyticsStats(request, env, corsHeaders);
       }
 
-      // ---- Google Drive Integration (Admin) ----
+      // ---- Google Drive Full Browser, Curation, Sync & Chunked Upload (Admin) ----
       if (path === "/drive/status" && request.method === "GET") {
         return await driveStatus(request, env, corsHeaders);
+      }
+      if (path === "/drive/videos" && request.method === "GET") {
+        return await driveListVideos(request, url, env, corsHeaders);
+      }
+      if (path === "/drive/folders" && request.method === "GET") {
+        return await driveListFolders(request, env, corsHeaders);
+      }
+      if (path === "/drive/curate" && request.method === "POST") {
+        return await driveCurateVideo(request, env, corsHeaders);
       }
       if (path === "/drive/sync" && request.method === "POST") {
         return await driveSync(request, env, corsHeaders);
@@ -121,7 +127,6 @@ function buildCorsHeaders(request, env) {
   } else if (origin && rawAllowed.includes(origin)) {
     allowOrigin = origin;
   } else if (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
-    // Allow local preview development against the worker
     allowOrigin = origin;
   }
 
@@ -129,7 +134,7 @@ function buildCorsHeaders(request, env) {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET,HEAD,POST,PUT,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, Range, X-Upload-Url, X-Content-Range",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition",
     "Vary": "Origin",
   };
 }
@@ -170,9 +175,7 @@ function generateShortCode(len = 8) {
 
 function b64url(bytes) {
   let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
   return btoa(binary).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
 }
 
@@ -276,17 +279,37 @@ function cleanVideoTitle(filename) {
     .trim();
 }
 
+function sanitizeFilename(title) {
+  const clean = (title || "video")
+    .replace(/[\\/:*?"<>|]+/g, "")
+    .replace(/\s+/g, "_")
+    .slice(0, 80);
+  return clean || "video";
+}
+
+function normalizeSectionIds(v) {
+  if (Array.isArray(v.sectionIds) && v.sectionIds.length > 0) {
+    return [...new Set(v.sectionIds.filter(Boolean))];
+  }
+  if (v.sectionId) return [v.sectionId];
+  return ["default"];
+}
+
 function serializeVideo(id, v, playCount = 0) {
   const driveFileId = v.driveFileId || extractDriveFileId(v.url) || null;
   const source = v.source || detectSource(v.url, driveFileId);
+  const sectionIds = normalizeSectionIds(v);
   return {
     id,
     shortCode: v.shortCode || id.slice(0, 8),
     title: v.title || "Untitled",
     url: v.url || (driveFileId ? `gdrive:${driveFileId}` : ""),
     thumbnail: v.thumbnail || null,
+    hasCustomThumb: Boolean(v.hasCustomThumb),
+    thumbVersion: v.thumbVersion || null,
     duration: v.duration || "",
-    sectionId: v.sectionId || "default",
+    sectionId: sectionIds[0] || "default",
+    sectionIds,
     description: v.description || "",
     source,
     driveFileId,
@@ -310,7 +333,6 @@ async function resolveVideoRecord(key, env) {
     }
   }
   if (!record) {
-    // Fallback scan for legacy videos whose shortCode is id.slice(0, 8)
     const index = (await env.VIDEOS_KV.get("index", "json")) || [];
     const match = index.find((vid) => vid === key || vid.startsWith(key));
     if (match) {
@@ -462,17 +484,29 @@ async function incrementPlay(request, env, corsHeaders) {
   return jsonResponse({ success: true, plays: playsMap[videoId] }, 200, corsHeaders);
 }
 
-// ---------- Streaming & Thumbnail Proxy ----------
+// ---------- Streaming, Download & Thumbnail Serving ----------
 
-async function streamVideo(request, key, env, corsHeaders) {
-  const found = await resolveVideoRecord(key, env);
-  if (!found) {
-    return new Response("Video not found", { status: 404, headers: corsHeaders });
+async function streamVideo(request, url, key, env, corsHeaders) {
+  let driveFileId = null;
+  let remoteUrl = null;
+  let title = "video";
+
+  // Allow direct preview/streaming of un-curated Drive files if key starts with gdrive:
+  if (key.startsWith("gdrive:")) {
+    driveFileId = key.slice("gdrive:".length);
+  } else {
+    const found = await resolveVideoRecord(key, env);
+    if (!found) {
+      return new Response("Video not found", { status: 404, headers: corsHeaders });
+    }
+    const v = found.record;
+    driveFileId = v.driveFileId || extractDriveFileId(v.url);
+    remoteUrl = v.url;
+    title = v.title || "video";
   }
 
-  const v = found.record;
-  const driveFileId = v.driveFileId || extractDriveFileId(v.url);
-  const range = request.headers.get("Range");
+  const isDownload = url.searchParams.get("download") === "1";
+  const range = isDownload ? null : request.headers.get("Range");
 
   let upstream;
   if (driveFileId) {
@@ -485,7 +519,6 @@ async function streamVideo(request, key, env, corsHeaders) {
       { method: request.method === "HEAD" ? "HEAD" : "GET", headers: upstreamHeaders }
     );
 
-    // Retry once if cached token was invalidated early
     if (upstream.status === 401) {
       await env.VIDEOS_KV.delete("gdrive:access_token");
       const freshToken = await getGoogleAccessToken(env);
@@ -495,10 +528,10 @@ async function streamVideo(request, key, env, corsHeaders) {
         { method: request.method === "HEAD" ? "HEAD" : "GET", headers: upstreamHeaders }
       );
     }
-  } else if (v.url && /^https?:\/\//i.test(v.url)) {
+  } else if (remoteUrl && /^https?:\/\//i.test(remoteUrl)) {
     const upstreamHeaders = {};
     if (range) upstreamHeaders["Range"] = range;
-    upstream = await fetch(v.url, {
+    upstream = await fetch(remoteUrl, {
       method: request.method === "HEAD" ? "HEAD" : "GET",
       headers: upstreamHeaders,
     });
@@ -516,8 +549,15 @@ async function streamVideo(request, key, env, corsHeaders) {
   const headers = new Headers(corsHeaders);
   headers.set("Content-Type", upstream.headers.get("Content-Type") || "video/mp4");
   headers.set("Accept-Ranges", "bytes");
-  headers.set("Content-Disposition", "inline");
-  headers.set("Cache-Control", "private, max-age=300");
+
+  if (isDownload) {
+    const safeName = sanitizeFilename(title);
+    headers.set("Content-Disposition", `attachment; filename="${safeName}.mp4"`);
+    headers.set("Cache-Control", "no-store");
+  } else {
+    headers.set("Content-Disposition", "inline");
+    headers.set("Cache-Control", "private, max-age=300");
+  }
 
   const cl = upstream.headers.get("Content-Length");
   if (cl) headers.set("Content-Length", cl);
@@ -531,22 +571,44 @@ async function streamVideo(request, key, env, corsHeaders) {
   });
 }
 
-async function proxyThumbnail(key, env, corsHeaders) {
+async function serveThumbnail(key, env, corsHeaders) {
+  // 1. Direct Drive file preview (for Google Drive Browser UI)
+  if (key.startsWith("gdrive:")) {
+    const fileId = key.slice("gdrive:".length);
+    return await proxyDriveThumbnailByFileId(fileId, env, corsHeaders);
+  }
+
   const found = await resolveVideoRecord(key, env);
   if (!found) {
     return new Response("Not found", { status: 404, headers: corsHeaders });
   }
 
-  const v = found.record;
-  const driveFileId = v.driveFileId || extractDriveFileId(v.url);
+  // 2. Check for custom uploaded/captured thumbnail stored in KV
+  const custom = await env.VIDEOS_KV.getWithMetadata(`thumb:${found.id}`, "arrayBuffer");
+  if (custom && custom.value) {
+    const headers = new Headers(corsHeaders);
+    headers.set("Content-Type", custom.metadata?.contentType || "image/jpeg");
+    headers.set("Cache-Control", "public, max-age=86400");
+    return new Response(custom.value, { status: 200, headers });
+  }
 
-  if (!driveFileId) {
-    return new Response("No Drive thumbnail", { status: 404, headers: corsHeaders });
+  // 3. Fallback to Google Drive auto-generated thumbnail
+  const driveFileId = found.record.driveFileId || extractDriveFileId(found.record.url);
+  if (driveFileId) {
+    return await proxyDriveThumbnailByFileId(driveFileId, env, corsHeaders);
+  }
+
+  return new Response("No thumbnail available", { status: 404, headers: corsHeaders });
+}
+
+async function proxyDriveThumbnailByFileId(fileId, env, corsHeaders) {
+  if (!fileId || !isDriveConfigured(env)) {
+    return new Response("Thumbnail unavailable", { status: 404, headers: corsHeaders });
   }
 
   const token = await getGoogleAccessToken(env);
   const meta = await driveJsonFetch(
-    `/files/${encodeURIComponent(driveFileId)}?fields=thumbnailLink&supportsAllDrives=true`,
+    `/files/${encodeURIComponent(fileId)}?fields=thumbnailLink&supportsAllDrives=true`,
     token
   );
 
@@ -554,7 +616,6 @@ async function proxyThumbnail(key, env, corsHeaders) {
     return new Response("Thumbnail not yet ready", { status: 404, headers: corsHeaders });
   }
 
-  // Request higher resolution thumbnail (800px wide)
   const hiResThumbUrl = meta.thumbnailLink.replace(/=s\d+$/, "=s800");
   const imgRes = await fetch(hiResThumbUrl, {
     headers: { Authorization: `Bearer ${token}` },
@@ -570,6 +631,64 @@ async function proxyThumbnail(key, env, corsHeaders) {
   return new Response(imgRes.body, { status: 200, headers });
 }
 
+// ---------- Custom Thumbnail Admin Endpoints ----------
+
+async function setCustomThumbnail(request, id, env, corsHeaders) {
+  await requireAdmin(request, env);
+  const existing = await env.VIDEOS_KV.get(`video:${id}`, "json");
+  if (!existing) return jsonResponse({ error: "Video not found" }, 404, corsHeaders);
+
+  const body = await request.json();
+
+  if (body.dataUrl && typeof body.dataUrl === "string") {
+    const match = body.dataUrl.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,(.+)$/i);
+    if (!match) {
+      return jsonResponse({ error: "Invalid image format. Use JPEG, PNG, or WebP." }, 400, corsHeaders);
+    }
+    const contentType = match[1].toLowerCase();
+    const binaryStr = atob(match[2]);
+    if (binaryStr.length > 2 * 1024 * 1024) {
+      return jsonResponse({ error: "Thumbnail too large (max 2MB)." }, 400, corsHeaders);
+    }
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+
+    const version = Date.now();
+    await env.VIDEOS_KV.put(`thumb:${id}`, bytes.buffer, { metadata: { contentType } });
+    existing.hasCustomThumb = true;
+    existing.thumbVersion = version;
+    existing.thumbnail = null; // Served cleanly via /thumb/:id?v=version
+    await env.VIDEOS_KV.put(`video:${id}`, JSON.stringify(existing));
+
+    return jsonResponse({ success: true, thumbVersion: version, video: serializeVideo(id, existing) }, 200, corsHeaders);
+  }
+
+  if (body.url !== undefined) {
+    await env.VIDEOS_KV.delete(`thumb:${id}`);
+    existing.hasCustomThumb = false;
+    existing.thumbVersion = Date.now();
+    existing.thumbnail = (body.url || "").trim() || null;
+    await env.VIDEOS_KV.put(`video:${id}`, JSON.stringify(existing));
+    return jsonResponse({ success: true, video: serializeVideo(id, existing) }, 200, corsHeaders);
+  }
+
+  return jsonResponse({ error: "Provide dataUrl or url" }, 400, corsHeaders);
+}
+
+async function deleteCustomThumbnail(request, id, env, corsHeaders) {
+  await requireAdmin(request, env);
+  const existing = await env.VIDEOS_KV.get(`video:${id}`, "json");
+  if (!existing) return jsonResponse({ error: "Video not found" }, 404, corsHeaders);
+
+  await env.VIDEOS_KV.delete(`thumb:${id}`);
+  existing.hasCustomThumb = false;
+  existing.thumbnail = null;
+  existing.thumbVersion = Date.now();
+  await env.VIDEOS_KV.put(`video:${id}`, JSON.stringify(existing));
+
+  return jsonResponse({ success: true, video: serializeVideo(id, existing) }, 200, corsHeaders);
+}
+
 // ---------- Admin Auth & CRUD Handlers ----------
 
 async function login(request, env, corsHeaders) {
@@ -582,7 +701,7 @@ async function login(request, env, corsHeaders) {
   }
 
   const token = await signJWT(
-    { role: "admin", exp: Date.now() + 1000 * 60 * 60 * 12 },
+    { role: "admin", exp: Date.now() + 1000 * 60 * 60 * 24 },
     env.JWT_SECRET
   );
   return jsonResponse({ token }, 200, corsHeaders);
@@ -602,13 +721,17 @@ async function addVideo(request, env, corsHeaders) {
   const shortCode = generateShortCode(8);
   const driveFileId = body.driveFileId || extractDriveFileId(url) || null;
   const source = detectSource(url, driveFileId);
+  const sectionIds = Array.isArray(body.sectionIds) && body.sectionIds.length > 0
+    ? [...new Set(body.sectionIds)]
+    : [body.sectionId || "default"];
 
   const record = {
     title,
     url: driveFileId ? `gdrive:${driveFileId}` : url,
     thumbnail: (body.thumbnail || "").trim() || null,
     duration: (body.duration || "").trim(),
-    sectionId: body.sectionId || "default",
+    sectionId: sectionIds[0],
+    sectionIds,
     description: (body.description || "").trim(),
     source,
     driveFileId,
@@ -621,7 +744,7 @@ async function addVideo(request, env, corsHeaders) {
   await env.VIDEOS_KV.put(`short:${shortCode}`, id);
 
   const list = (await env.VIDEOS_KV.get("index", "json")) || [];
-  list.unshift(id); // Newest first
+  list.unshift(id);
   await env.VIDEOS_KV.put("index", JSON.stringify(list));
 
   return jsonResponse({ success: true, id, shortCode, video: serializeVideo(id, record, 0) }, 200, corsHeaders);
@@ -646,13 +769,23 @@ async function editVideo(request, env, corsHeaders) {
     : (extractDriveFileId(url) || existing.driveFileId || null);
   const shortCode = existing.shortCode || generateShortCode(8);
 
+  let sectionIds;
+  if (Array.isArray(body.sectionIds) && body.sectionIds.length > 0) {
+    sectionIds = [...new Set(body.sectionIds)];
+  } else if (body.sectionId) {
+    sectionIds = [body.sectionId];
+  } else {
+    sectionIds = normalizeSectionIds(existing);
+  }
+
   const updated = {
     ...existing,
     title,
     url: driveFileId && !/^https?:\/\//i.test(url) ? `gdrive:${driveFileId}` : url,
     thumbnail: body.thumbnail !== undefined ? (body.thumbnail || null) : (existing.thumbnail || null),
     duration: body.duration !== undefined ? body.duration : (existing.duration || ""),
-    sectionId: body.sectionId !== undefined ? body.sectionId : (existing.sectionId || "default"),
+    sectionId: sectionIds[0] || "default",
+    sectionIds,
     description: body.description !== undefined ? body.description : (existing.description || ""),
     driveFileId,
     source: detectSource(url, driveFileId),
@@ -688,13 +821,9 @@ async function deleteVideoById(request, id, deleteFromDrive, env, corsHeaders) {
   if (deleteFromDrive && existing?.driveFileId && isDriveConfigured(env)) {
     try {
       const token = await getGoogleAccessToken(env);
-      // Move to Trash instead of permanent delete for safety
       await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(existing.driveFileId)}?supportsAllDrives=true`, {
         method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ trashed: true }),
       });
     } catch (err) {
@@ -703,6 +832,7 @@ async function deleteVideoById(request, id, deleteFromDrive, env, corsHeaders) {
   }
 
   await env.VIDEOS_KV.delete(`video:${id}`);
+  await env.VIDEOS_KV.delete(`thumb:${id}`);
   if (existing?.shortCode) {
     await env.VIDEOS_KV.delete(`short:${existing.shortCode}`);
   }
@@ -728,7 +858,7 @@ async function getAnalyticsStats(request, env, corsHeaders) {
   return jsonResponse({ totalPlays, playCounts }, 200, corsHeaders);
 }
 
-// ---------- Google Drive Admin Endpoints (Status, Sync, Chunked Upload) ----------
+// ---------- Google Drive Full Browser & Curation Endpoints ----------
 
 async function driveStatus(request, env, corsHeaders) {
   await requireAdmin(request, env);
@@ -739,7 +869,7 @@ async function driveStatus(request, env, corsHeaders) {
       connected: false,
       configured: false,
       rootFolderId,
-      message: "Missing GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, or GOOGLE_REFRESH_TOKEN secrets on Cloudflare Worker.",
+      message: "Missing Google Drive secrets on Cloudflare Worker.",
     }, 200, corsHeaders);
   }
 
@@ -764,6 +894,7 @@ async function driveStatus(request, env, corsHeaders) {
       storageQuota: about.storageQuota || null,
       rootFolderId,
       rootFolderName,
+      rootFolderUrl: rootFolderId ? `https://drive.google.com/drive/folders/${rootFolderId}` : null,
     }, 200, corsHeaders);
   } catch (err) {
     return jsonResponse({
@@ -775,6 +906,181 @@ async function driveStatus(request, env, corsHeaders) {
   }
 }
 
+// Browse ALL videos across the user's entire Google Drive (with optional search & folder filter)
+async function driveListVideos(request, url, env, corsHeaders) {
+  await requireAdmin(request, env);
+  const token = await getGoogleAccessToken(env);
+
+  const search = (url.searchParams.get("q") || "").trim();
+  const folderId = (url.searchParams.get("folderId") || "").trim();
+  const pageToken = (url.searchParams.get("pageToken") || "").trim();
+  const pageSize = Math.min(100, Math.max(10, Number(url.searchParams.get("pageSize")) || 48));
+
+  const clauses = ["mimeType contains 'video/'", "trashed = false"];
+  if (folderId) {
+    clauses.push(`'${folderId.replace(/'/g, "\\'")}' in parents`);
+  }
+  if (search) {
+    const safeQ = search.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    clauses.push(`name contains '${safeQ}'`);
+  }
+
+  const params = new URLSearchParams({
+    q: clauses.join(" and "),
+    fields: "nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime,parents,videoMediaMetadata(durationMillis,width,height),hasThumbnail)",
+    orderBy: "modifiedTime desc",
+    pageSize: String(pageSize),
+    supportsAllDrives: "true",
+    includeItemsFromAllDrives: "true",
+  });
+  if (pageToken) params.set("pageToken", pageToken);
+
+  const data = await driveJsonFetch(`/files?${params.toString()}`, token);
+
+  // Cross-reference with currently curated portal videos
+  const index = (await env.VIDEOS_KV.get("index", "json")) || [];
+  const records = await Promise.all(index.map((id) => env.VIDEOS_KV.get(`video:${id}`, "json")));
+  const byDriveId = new Map();
+  for (let i = 0; i < index.length; i++) {
+    const r = records[i];
+    if (r?.driveFileId) {
+      byDriveId.set(r.driveFileId, {
+        portalId: index[i],
+        shortCode: r.shortCode || index[i].slice(0, 8),
+        sectionIds: normalizeSectionIds(r),
+        title: r.title,
+      });
+    }
+  }
+
+  const files = (data.files || []).map((f) => {
+    const curated = byDriveId.get(f.id) || null;
+    return {
+      driveFileId: f.id,
+      name: f.name,
+      title: curated ? curated.title : cleanVideoTitle(f.name),
+      mimeType: f.mimeType,
+      size: f.size ? Number(f.size) : null,
+      createdTime: f.createdTime,
+      modifiedTime: f.modifiedTime,
+      duration: formatDurationMs(f.videoMediaMetadata?.durationMillis),
+      width: f.videoMediaMetadata?.width || null,
+      height: f.videoMediaMetadata?.height || null,
+      parents: f.parents || [],
+      included: Boolean(curated),
+      portalId: curated?.portalId || null,
+      shortCode: curated?.shortCode || null,
+      sectionIds: curated ? curated.sectionIds : [],
+    };
+  });
+
+  return jsonResponse({
+    files,
+    nextPageToken: data.nextPageToken || null,
+  }, 200, corsHeaders);
+}
+
+// List folders in Google Drive for the Drive Browser folder filter
+async function driveListFolders(request, env, corsHeaders) {
+  await requireAdmin(request, env);
+  const token = await getGoogleAccessToken(env);
+  const rootFolderId = await getEffectiveRootFolderId(env);
+
+  const params = new URLSearchParams({
+    q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+    fields: "files(id,name,parents,modifiedTime)",
+    orderBy: "modifiedTime desc",
+    pageSize: "100",
+    supportsAllDrives: "true",
+    includeItemsFromAllDrives: "true",
+  });
+
+  const data = await driveJsonFetch(`/files?${params.toString()}`, token);
+  return jsonResponse({
+    rootFolderId,
+    folders: data.files || [],
+  }, 200, corsHeaders);
+}
+
+// Toggle inclusion or assign a Google Drive video to one or more custom lists (never deletes Drive file)
+async function driveCurateVideo(request, env, corsHeaders) {
+  await requireAdmin(request, env);
+  const body = await request.json();
+  const driveFileId = body.driveFileId;
+  if (!driveFileId) return jsonResponse({ error: "driveFileId required" }, 400, corsHeaders);
+
+  const index = (await env.VIDEOS_KV.get("index", "json")) || [];
+  const records = await Promise.all(index.map((id) => env.VIDEOS_KV.get(`video:${id}`, "json")));
+
+  let existingId = null;
+  let existingRec = null;
+  for (let i = 0; i < index.length; i++) {
+    if (records[i]?.driveFileId === driveFileId) {
+      existingId = index[i];
+      existingRec = records[i];
+      break;
+    }
+  }
+
+  const sectionIds = Array.isArray(body.sectionIds)
+    ? [...new Set(body.sectionIds.filter(Boolean))]
+    : [];
+  const shouldInclude = body.included !== undefined ? Boolean(body.included) : sectionIds.length > 0;
+
+  if (!shouldInclude) {
+    if (existingId) {
+      await env.VIDEOS_KV.delete(`video:${existingId}`);
+      await env.VIDEOS_KV.delete(`thumb:${existingId}`);
+      if (existingRec?.shortCode) await env.VIDEOS_KV.delete(`short:${existingRec.shortCode}`);
+      const nextIndex = index.filter((id) => id !== existingId);
+      await env.VIDEOS_KV.put("index", JSON.stringify(nextIndex));
+    }
+    return jsonResponse({ success: true, included: false }, 200, corsHeaders);
+  }
+
+  const finalSections = sectionIds.length > 0 ? sectionIds : ["default"];
+
+  if (existingId && existingRec) {
+    const updated = {
+      ...existingRec,
+      title: (body.title || existingRec.title || cleanVideoTitle(body.name)).trim(),
+      duration: body.duration || existingRec.duration || "",
+      size: body.size || existingRec.size || null,
+      sectionId: finalSections[0],
+      sectionIds: finalSections,
+    };
+    await env.VIDEOS_KV.put(`video:${existingId}`, JSON.stringify(updated));
+    return jsonResponse({ success: true, included: true, video: serializeVideo(existingId, updated) }, 200, corsHeaders);
+  }
+
+  const id = crypto.randomUUID();
+  const shortCode = generateShortCode(8);
+  const newRec = {
+    title: (body.title || cleanVideoTitle(body.name)).trim(),
+    url: `gdrive:${driveFileId}`,
+    thumbnail: null,
+    duration: body.duration || "",
+    sectionId: finalSections[0],
+    sectionIds: finalSections,
+    description: (body.description || "").trim(),
+    source: "gdrive",
+    driveFileId,
+    shortCode,
+    size: body.size ? Number(body.size) : null,
+    width: body.width || null,
+    height: body.height || null,
+    createdAt: body.createdTime || new Date().toISOString(),
+  };
+
+  await env.VIDEOS_KV.put(`video:${id}`, JSON.stringify(newRec));
+  await env.VIDEOS_KV.put(`short:${shortCode}`, id);
+  index.unshift(id);
+  await env.VIDEOS_KV.put("index", JSON.stringify(index));
+
+  return jsonResponse({ success: true, included: true, video: serializeVideo(id, newRec) }, 200, corsHeaders);
+}
+
+// Keep folder sync available as optional bulk import
 async function driveSync(request, env, corsHeaders) {
   await requireAdmin(request, env);
   const body = await request.json().catch(() => ({}));
@@ -782,23 +1088,17 @@ async function driveSync(request, env, corsHeaders) {
   const pruneMissing = Boolean(body.pruneMissing);
 
   if (!rootFolderId) {
-    return jsonResponse({
-      error: "Please set a Google Drive Root Folder ID first.",
-    }, 400, corsHeaders);
+    return jsonResponse({ error: "Please set a Google Drive Root Folder ID first." }, 400, corsHeaders);
   }
 
   const token = await getGoogleAccessToken(env);
-
-  // Load current settings & videos
   const settings = (await env.VIDEOS_KV.get("grid_settings", "json")) || {};
   let sections = Array.isArray(settings.sections) && settings.sections.length > 0
     ? settings.sections
-    : [{ id: "default", title: "All Videos" }];
+    : [{ id: "default", title: "General" }];
 
-  // Save rootFolderId if provided
   settings.driveRootFolderId = rootFolderId;
 
-  // 1. Discover subfolders inside rootFolderId -> map each to a section
   const subfolders = await listAllDriveFiles(
     `'${rootFolderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
     "id,name",
@@ -813,11 +1113,7 @@ async function driveSync(request, env, corsHeaders) {
       (s) => s.driveFolderId === folder.id || s.title.toLowerCase() === folder.name.toLowerCase()
     );
     if (!existingSec) {
-      existingSec = {
-        id: `sec-drv-${folder.id.slice(0, 10)}`,
-        title: folder.name,
-        driveFolderId: folder.id,
-      };
+      existingSec = { id: `sec-drv-${folder.id.slice(0, 10)}`, title: folder.name, driveFolderId: folder.id };
       sections.push(existingSec);
     } else {
       existingSec.driveFolderId = folder.id;
@@ -825,10 +1121,8 @@ async function driveSync(request, env, corsHeaders) {
     folderToSectionId.set(folder.id, existingSec.id);
   }
 
-  // 2. Fetch all video files in root + subfolders
   const folderIds = [rootFolderId, ...subfolders.map((f) => f.id)];
   const discoveredFiles = [];
-
   for (const fid of folderIds) {
     const files = await listAllDriveFiles(
       `'${fid}' in parents and mimeType contains 'video/' and trashed = false`,
@@ -840,7 +1134,6 @@ async function driveSync(request, env, corsHeaders) {
     }
   }
 
-  // 3. Load existing videos index & build map by driveFileId
   let index = (await env.VIDEOS_KV.get("index", "json")) || [];
   const existingRecords = await Promise.all(index.map((id) => env.VIDEOS_KV.get(`video:${id}`, "json")));
   const driveIdToLocalId = new Map();
@@ -849,9 +1142,7 @@ async function driveSync(request, env, corsHeaders) {
   for (let i = 0; i < index.length; i++) {
     const rec = existingRecords[i];
     if (rec) recordById.set(index[i], rec);
-    if (rec?.driveFileId) {
-      driveIdToLocalId.set(rec.driveFileId, { id: index[i], record: rec });
-    }
+    if (rec?.driveFileId) driveIdToLocalId.set(rec.driveFileId, { id: index[i], record: rec });
   }
 
   const seenDriveIds = new Set();
@@ -865,18 +1156,16 @@ async function driveSync(request, env, corsHeaders) {
 
     const duration = formatDurationMs(file.videoMediaMetadata?.durationMillis);
     const size = file.size ? Number(file.size) : null;
-    const width = file.videoMediaMetadata?.width || null;
-    const height = file.videoMediaMetadata?.height || null;
-
     const existing = driveIdToLocalId.get(file.id);
+
     if (existing) {
+      const mergedSections = [...new Set([...normalizeSectionIds(existing.record), sectionId])];
       const merged = {
         ...existing.record,
-        sectionId,
+        sectionId: mergedSections[0],
+        sectionIds: mergedSections,
         duration: duration || existing.record.duration || "",
         size: size || existing.record.size || null,
-        width: width || existing.record.width || null,
-        height: height || existing.record.height || null,
         source: "gdrive",
         driveFileId: file.id,
         shortCode: existing.record.shortCode || generateShortCode(8),
@@ -890,16 +1179,15 @@ async function driveSync(request, env, corsHeaders) {
       const newRec = {
         title: cleanVideoTitle(file.name),
         url: `gdrive:${file.id}`,
-        thumbnail: null, // Frontend automatically loads /thumb/:id for Drive videos
+        thumbnail: null,
         duration,
         sectionId,
+        sectionIds: [sectionId],
         description: "",
         source: "gdrive",
         driveFileId: file.id,
         shortCode,
         size,
-        width,
-        height,
         createdAt: file.createdTime || new Date().toISOString(),
         syncedFromDrive: true,
       };
@@ -910,7 +1198,6 @@ async function driveSync(request, env, corsHeaders) {
     }
   }
 
-  // Optionally prune Drive-synced videos that no longer exist in the synced folders
   if (pruneMissing) {
     const keepIds = [];
     for (const id of index) {
@@ -930,15 +1217,10 @@ async function driveSync(request, env, corsHeaders) {
   await env.VIDEOS_KV.put("grid_settings", JSON.stringify(settings));
   await env.VIDEOS_KV.put("index", JSON.stringify(index));
 
-  return jsonResponse({
-    success: true,
-    added,
-    updated,
-    removed,
-    foldersSynced: subfolders.length,
-    totalDriveVideos: seenDriveIds.size,
-  }, 200, corsHeaders);
+  return jsonResponse({ success: true, added, updated, removed, foldersSynced: subfolders.length, totalDriveVideos: seenDriveIds.size }, 200, corsHeaders);
 }
+
+// ---------- Chunked Resumable Upload to Google Drive ----------
 
 async function driveUploadInit(request, env, corsHeaders) {
   await requireAdmin(request, env);
@@ -960,7 +1242,6 @@ async function driveUploadInit(request, env, corsHeaders) {
 
   let targetFolderId = rootFolderId;
 
-  // If uploading into a named section, ensure a matching Drive subfolder exists
   if (targetSec && targetSec.id !== "default") {
     if (targetSec.driveFolderId) {
       targetFolderId = targetSec.driveFolderId;
@@ -993,11 +1274,7 @@ async function driveUploadInit(request, env, corsHeaders) {
     {
       method: "POST",
       headers: initHeaders,
-      body: JSON.stringify({
-        name: fileName,
-        mimeType,
-        parents: [targetFolderId],
-      }),
+      body: JSON.stringify({ name: fileName, mimeType, parents: [targetFolderId] }),
     }
   );
 
@@ -1008,7 +1285,7 @@ async function driveUploadInit(request, env, corsHeaders) {
 
   const uploadUrl = initRes.headers.get("Location");
   if (!uploadUrl) {
-    throw Object.assign(new Error("Google Drive did not return a resumable upload Location header"), { status: 502 });
+    throw Object.assign(new Error("Google Drive did not return a resumable upload URL"), { status: 502 });
   }
 
   return jsonResponse({ uploadUrl, targetFolderId }, 200, corsHeaders);
@@ -1029,19 +1306,14 @@ async function driveUploadChunk(request, env, corsHeaders) {
   const cl = request.headers.get("Content-Length");
   if (cl) upstreamHeaders["Content-Length"] = cl;
 
-  // Stream chunk body directly to Google Drive without buffering in memory
   const res = await fetch(uploadUrl, {
     method: "PUT",
     headers: upstreamHeaders,
     body: request.body,
   });
 
-  // 308 Resume Incomplete means Google received the chunk and expects more
   if (res.status === 308) {
-    return jsonResponse({
-      complete: false,
-      range: res.headers.get("Range") || null,
-    }, 200, corsHeaders);
+    return jsonResponse({ complete: false, range: res.headers.get("Range") || null }, 200, corsHeaders);
   }
 
   if (res.ok) {
@@ -1057,27 +1329,45 @@ async function driveUploadComplete(request, env, corsHeaders) {
   await requireAdmin(request, env);
   const body = await request.json();
   const driveFileId = body.driveFileId;
-  if (!driveFileId) {
-    return jsonResponse({ error: "driveFileId is required" }, 400, corsHeaders);
-  }
+  if (!driveFileId) return jsonResponse({ error: "driveFileId is required" }, 400, corsHeaders);
 
   const id = crypto.randomUUID();
   const shortCode = generateShortCode(8);
   const title = (body.title || cleanVideoTitle(body.fileName)).trim();
+  const sectionIds = Array.isArray(body.sectionIds) && body.sectionIds.length > 0
+    ? [...new Set(body.sectionIds)]
+    : [body.sectionId || "default"];
+
+  let hasCustomThumb = false;
+  let thumbVersion = null;
+
+  if (body.thumbnail && typeof body.thumbnail === "string" && body.thumbnail.startsWith("data:image/")) {
+    const match = body.thumbnail.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/i);
+    if (match) {
+      const binaryStr = atob(match[2]);
+      const bytes = new Uint8Array(binaryStr.length);
+      for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+      await env.VIDEOS_KV.put(`thumb:${id}`, bytes.buffer, { metadata: { contentType: match[1] } });
+      hasCustomThumb = true;
+      thumbVersion = Date.now();
+    }
+  }
 
   const record = {
     title,
     url: `gdrive:${driveFileId}`,
-    thumbnail: body.thumbnail || null,
+    thumbnail: hasCustomThumb ? null : (body.thumbnail || null),
+    hasCustomThumb,
+    thumbVersion,
     duration: body.duration || "",
-    sectionId: body.sectionId || "default",
+    sectionId: sectionIds[0],
+    sectionIds,
     description: (body.description || "").trim(),
     source: "gdrive",
     driveFileId,
     shortCode,
     size: body.size ? Number(body.size) : null,
     createdAt: new Date().toISOString(),
-    syncedFromDrive: true,
   };
 
   await env.VIDEOS_KV.put(`video:${id}`, JSON.stringify(record));
@@ -1087,10 +1377,5 @@ async function driveUploadComplete(request, env, corsHeaders) {
   list.unshift(id);
   await env.VIDEOS_KV.put("index", JSON.stringify(list));
 
-  return jsonResponse({
-    success: true,
-    id,
-    shortCode,
-    video: serializeVideo(id, record, 0),
-  }, 200, corsHeaders);
+  return jsonResponse({ success: true, id, shortCode, video: serializeVideo(id, record, 0) }, 200, corsHeaders);
 }
