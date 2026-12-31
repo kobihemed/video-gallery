@@ -1596,12 +1596,13 @@ async function uploadFilesToDrive(files) {
 
 // ================= FULL GOOGLE DRIVE BROWSER & COLLAPSIBLE FOLDER TREE =================
 
-async function fetchDriveFolderChildren(parentId) {
-  if (driveChildrenCache.has(parentId)) return driveChildrenCache.get(parentId);
+async function fetchDriveFolderChildren(parentId, forceRefresh = false) {
+  if (!forceRefresh && driveChildrenCache.has(parentId)) return driveChildrenCache.get(parentId);
   driveLoadingNodes.add(parentId);
   renderDriveFolderTree();
   try {
-    const res = await fetch(`${API_BASE}/drive/folders?parentId=${encodeURIComponent(parentId)}`, { headers: authHeaders() });
+    const refreshParam = forceRefresh ? "&refresh=1" : "";
+    const res = await fetch(`${API_BASE}/drive/folders?parentId=${encodeURIComponent(parentId)}${refreshParam}`, { headers: authHeaders() });
     if (res.status === 401) { handleExpiredSession(); return []; }
     const data = await res.json();
     if (data.rootFolderId) driveUploadRootFolderId = data.rootFolderId;
@@ -1616,13 +1617,16 @@ async function fetchDriveFolderChildren(parentId) {
   }
 }
 
-async function initDriveFolderTree() {
-  if (driveTreeLoaded) {
+async function initDriveFolderTree(forceRefresh = false) {
+  if (!forceRefresh && driveTreeLoaded) {
     renderDriveFolderTree();
     return;
   }
   driveTreeLoaded = true;
-  await fetchDriveFolderChildren("root");
+  await Promise.all([
+    fetchDriveFolderChildren("root", forceRefresh),
+    fetchDriveFolderChildren("__computers__", forceRefresh)
+  ]);
 }
 
 function renderDriveFolderTree() {
@@ -1658,6 +1662,9 @@ function renderDriveFolderTree() {
 
   // Recursive My Drive Folder Tree
   treeEl.appendChild(buildTreeNode({ id: "root", name: "My Drive" }, "My Drive"));
+
+  // Recursive Computers (Synced Desktop Folders) Tree
+  treeEl.appendChild(buildTreeNode({ id: "__computers__", name: "Computers", isComputerIcon: true }, "Computers"));
 }
 
 function buildTreeNode(folder, pathLabel) {
@@ -1693,8 +1700,12 @@ function buildTreeNode(folder, pathLabel) {
   const folderBtn = document.createElement("button");
   folderBtn.className = "tree-folder-btn";
   folderBtn.title = pathLabel;
+  const isComputerNode = folder.isComputerIcon || folder.id === "__computers__" || (pathLabel.startsWith("Computers › ") && pathLabel.split(" › ").length === 2);
+  const iconSvg = isComputerNode
+    ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`
+    : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
   folderBtn.innerHTML = `
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+    ${iconSvg}
     <span class="tree-folder-name">${escapeHtml(folder.name)}</span>
   `;
   folderBtn.addEventListener("click", async () => {
@@ -1783,7 +1794,11 @@ function renderDriveBrowserGrid() {
   const grid = document.getElementById("drive-videos-grid");
   grid.innerHTML = "";
   if (driveVideos.length === 0) {
-    grid.innerHTML = `<div class="empty-state"><h3>No videos found</h3></div>`;
+    const hasSubfolders = selectedDriveFolderId && Array.isArray(driveChildrenCache.get(selectedDriveFolderId)) && driveChildrenCache.get(selectedDriveFolderId).length > 0;
+    const hint = (selectedDriveFolderId === "__computers__" || hasSubfolders)
+      ? `<p class="muted-label">Expand this folder in the tree on the left to browse its subfolders.</p>`
+      : "";
+    grid.innerHTML = `<div class="empty-state"><h3>No videos directly in this folder</h3>${hint}</div>`;
     return;
   }
 
@@ -1886,6 +1901,7 @@ document.getElementById("drive-search-btn")?.addEventListener("click", () => loa
 document.getElementById("drive-refresh-btn")?.addEventListener("click", () => {
   driveChildrenCache.clear();
   driveTreeLoaded = false;
+  initDriveFolderTree(true);
   loadDriveBrowser(true);
 });
 document.getElementById("drive-search-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") loadDriveBrowser(true); });
